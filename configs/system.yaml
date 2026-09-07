@@ -1,0 +1,17 @@
+# Edge System Runtime & Scheduling Configuration
+system:
+  device: "cuda:0" # or "cpu"
+  max_buffered_seconds: 30
+  pre_event_seconds: 10
+  post_event_seconds: 10
+  
+scheduler:
+  low_risk_fps: 5
+  medium_risk_fps: 15
+  critical_risk_fps: 25
+
+evidence:
+  storage_type: "local" # "local" or "minio"
+  save_snapshots: true
+  save_clips: true
+  min_evidence_quality_score: 0.6

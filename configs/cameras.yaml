@@ -1,0 +1,31 @@
+# Camera Stream Configuration for IBVAP
+cameras:
+  - camera_id: "CAM-01"
+    name: "North Perimeter Gate"
+    location: "Sector 1A"
+    source: "data/videos/test_perimeter_01.mp4" # Or RTSP URL e.g., "rtsp://localhost:8554/cam01"
+    source_type: "file" # "rtsp" or "file"
+    fps: 25
+    enabled: true
+    latitude: 31.1048
+    longitude: 77.1734
+
+  - camera_id: "CAM-02"
+    name: "East Fence Line"
+    location: "Sector 2B"
+    source: "data/videos/test_fence_02.mp4"
+    source_type: "file"
+    fps: 25
+    enabled: true
+    latitude: 31.1055
+    longitude: 77.1742
+
+  - camera_id: "CAM-03"
+    name: "Main Checkpoint Approach"
+    location: "Sector 1B"
+    source: "data/videos/test_checkpoint_03.mp4"
+    source_type: "file"
+    fps: 25
+    enabled: true
+    latitude: 31.1042
+    longitude: 77.1729

@@ -1,0 +1,89 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDEs and editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Model weights and artifacts (keep .gitkeep)
+models/*
+!models/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.engine
+*.weights
+*.tflite
+
+# Data files and media (keep .gitkeep)
+data/videos/*
+!data/videos/.gitkeep
+data/test/*
+!data/test/.gitkeep
+data/evidence/*
+!data/evidence/.gitkeep
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.h264
+
+# Database and cache
+*.sqlite3
+*.db
+dump.rdb
+
+# Node / Frontend
+apps/dashboard/node_modules/
+apps/dashboard/dist/
+apps/dashboard/.next/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Logs
+logs/
+*.log
+
+# OS generated
+.DS_Store
+Thumbs.db

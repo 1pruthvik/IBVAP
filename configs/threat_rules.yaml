@@ -1,0 +1,31 @@
+# Threat Fusion Rules and Weights Configuration
+# All weights are customizable and dynamically normalized.
+
+weights:
+  base_detection:
+    person: 10
+    vehicle: 10
+    truck: 15
+  
+  context_signals:
+    restricted_zone: 25
+    night_movement: 15
+    toward_fence: 20
+    loitering: 15
+    cross_camera_confirmation: 15
+    near_virtual_fence: 15
+    sudden_acceleration: 10
+
+thresholds:
+  low: 25
+  medium: 50
+  high: 70
+  critical: 85
+
+loitering:
+  min_dwell_seconds: 20
+  radius_pixels: 50
+
+time_to_fence:
+  critical_seconds: 15
+  warning_seconds: 30
