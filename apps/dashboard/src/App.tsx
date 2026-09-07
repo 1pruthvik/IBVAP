@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Header } from './components/CommandCentre/Header';
 import { CCTVViewer } from './components/CommandCentre/CCTVViewer';
 import { ThreatPanel } from './components/CommandCentre/ThreatPanel';
@@ -79,7 +79,7 @@ export const App: React.FC = () => {
   }, []);
 
   // Handle SIH Demo Scenario Switching
-  const handleSelectScenario = (scenario: 'critical' | 'restricted' | 'benign') => {
+  const handleSelectScenario = useCallback((scenario: 'critical' | 'restricted' | 'benign') => {
     setActiveScenario(scenario);
     if (scenario === 'critical') {
       setActiveThreat(DEMO_CRITICAL_EVENT);
@@ -91,32 +91,36 @@ export const App: React.FC = () => {
       setActiveThreat(DEMO_BENIGN_EVENT);
       setActiveCameraId('CAM-03');
     }
-  };
+  }, []);
 
-  const handleSelectCamera = (camId: string) => {
+  const handleSelectCamera = useCallback((camId: string) => {
     setActiveCameraId(camId);
-  };
+  }, []);
+
+  const activeAlertsCount = useMemo(() => {
+    return eventsList.filter((e) => e.severity === 'CRITICAL' || e.severity === 'HIGH').length;
+  }, [eventsList]);
 
   return (
-    <div className="min-h-screen bg-[#070a12] text-slate-100 flex flex-col font-sans">
+    <div className="min-h-screen bg-[#060913] text-slate-100 flex flex-col font-sans selection:bg-cyan-500 selection:text-black">
       {/* Top Header Bar */}
       <Header
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
-        activeAlertsCount={eventsList.filter((e) => e.severity === 'CRITICAL' || e.severity === 'HIGH').length}
+        activeAlertsCount={activeAlertsCount}
         isDemoMode={isDemoMode}
         onToggleDemoMode={() => setIsDemoMode(!isDemoMode)}
         activeScenario={activeScenario}
         onSelectScenario={handleSelectScenario}
       />
 
-      {/* Main Content Area */}
-      <main className="flex-1 p-3.5 space-y-3 max-w-[1720px] mx-auto w-full">
+      {/* Main Content Workspace */}
+      <main className="flex-1 p-2.5 space-y-2 max-w-[1720px] mx-auto w-full">
         {currentTab === 'dashboard' && (
           <>
-            {/* Primary Command Centre Grid: Surveillance & Intelligence */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 h-[520px]">
-              {/* CCTV Live View (5 cols) */}
+            {/* Primary Command Centre Grid: Surveillance, Tactical 3D & Threat Intelligence */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-2 h-[440px]">
+              {/* Dominant CCTV Live Surveillance View (5 cols) */}
               <div className="lg:col-span-5 h-full">
                 <CCTVViewer
                   activeCameraId={activeCameraId}
@@ -125,7 +129,7 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              {/* 3D WebGL Border Sector (4 cols) */}
+              {/* 3D WebGL Tactical Sector Terrain (4 cols) */}
               <div className="lg:col-span-4 h-full">
                 <BorderScene
                   activeCameraId={activeCameraId}
@@ -134,7 +138,7 @@ export const App: React.FC = () => {
                 />
               </div>
 
-              {/* Threat Intelligence Radial Panel (3 cols) */}
+              {/* Threat Intelligence Radial Panel & TTF (3 cols) */}
               <div className="lg:col-span-3 h-full">
                 <ThreatPanel
                   threatEvent={activeThreat}
@@ -144,7 +148,7 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Horizontal Camera Strip */}
+            {/* Horizontal 24-Camera Array Strip */}
             <div>
               <CameraStrip
                 cameras={cameras}
@@ -154,7 +158,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* Lower Operational Telemetry Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 h-52">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 h-44">
               <EventTimeline timeline={timeline} />
               <EvidencePanel
                 threatEvent={activeThreat}

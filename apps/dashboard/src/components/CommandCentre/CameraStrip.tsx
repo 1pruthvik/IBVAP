@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Camera as CameraIcon, AlertTriangle, ShieldCheck, ChevronLeft, ChevronRight, Filter } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Filter } from 'lucide-react';
 import { Camera } from '../../types/camera';
 
 interface CameraStripProps {
@@ -14,17 +14,17 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
   onSelectCamera,
 }) => {
   const [filterMode, setFilterMode] = useState<'ALL' | 'THREATS' | 'SEC1_2' | 'SEC3_4'>('ALL');
-  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const scrollLeft = () => {
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollBy({ left: -280, behavior: 'smooth' });
+      scrollContainerRef.current.scrollBy({ left: -260, behavior: 'smooth' });
     }
   };
 
   const scrollRight = () => {
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollBy({ left: 280, behavior: 'smooth' });
+      scrollContainerRef.current.scrollBy({ left: 260, behavior: 'smooth' });
     }
   };
 
@@ -36,15 +36,15 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
   });
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1">
       {/* Sector & Priority Filter Bar */}
-      <div className="flex items-center justify-between text-xs font-mono px-1">
+      <div className="flex items-center justify-between text-xs font-mono px-0.5">
         <div className="flex items-center space-x-2">
           <span className="text-slate-400 text-[11px] flex items-center">
             <Filter className="w-3 h-3 mr-1 text-cyan-400" />
             CAMERA NETWORK ({filteredCameras.length}/{cameras.length}):
           </span>
-          <div className="flex items-center space-x-1 bg-slate-900/90 border border-slate-800 p-0.5 rounded">
+          <div className="flex items-center space-x-1 bg-slate-950/80 border border-slate-800 p-0.5 rounded">
             {[
               { id: 'ALL', label: 'All (24)' },
               { id: 'THREATS', label: 'Threats (2)' },
@@ -70,14 +70,14 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
         <div className="flex items-center space-x-1">
           <button
             onClick={scrollLeft}
-            className="p-1 rounded bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
+            className="p-1 rounded bg-slate-950 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
             title="Scroll Left"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={scrollRight}
-            className="p-1 rounded bg-slate-900 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
+            className="p-1 rounded bg-slate-950 border border-slate-800 hover:bg-slate-800 text-slate-300 transition"
             title="Scroll Right"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -85,10 +85,10 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
         </div>
       </div>
 
-      {/* Horizontal Camera Strip */}
+      {/* Horizontal Camera Array */}
       <div
         ref={scrollContainerRef}
-        className="flex items-center space-x-2.5 overflow-x-auto py-1 scroll-smooth"
+        className="flex items-center space-x-2 overflow-x-auto py-0.5 scroll-smooth"
       >
         {filteredCameras.map((cam) => {
           const isSelected = cam.camera_id === activeCameraId;
@@ -98,10 +98,10 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
             <button
               key={cam.camera_id}
               onClick={() => onSelectCamera(cam.camera_id)}
-              className={`flex-shrink-0 min-w-[155px] p-2 rounded-md border text-left transition-all ${
+              className={`flex-shrink-0 min-w-[145px] px-2 py-1.5 rounded border text-left transition-all ${
                 isSelected
                   ? 'bg-slate-800/95 border-cyan-500/60 shadow-[0_0_10px_rgba(6,182,212,0.15)] ring-1 ring-cyan-500/40'
-                  : 'bg-slate-900/60 border-slate-800 hover:border-slate-700 hover:bg-slate-800/50'
+                  : 'bg-slate-950/70 border-slate-800 hover:border-slate-700 hover:bg-slate-900/60'
               }`}
             >
               <div className="flex items-center justify-between text-xs font-mono">
@@ -118,14 +118,14 @@ export const CameraStrip: React.FC<CameraStripProps> = ({
                 <span className="text-[10px] text-slate-400">{cam.fps} FPS</span>
               </div>
 
-              <div className="mt-1 flex items-center justify-between text-[11px] font-mono">
-                <span className="text-slate-400 truncate max-w-[85px]">{cam.name}</span>
+              <div className="mt-0.5 flex items-center justify-between text-[10px] font-mono">
+                <span className="text-slate-400 truncate max-w-[80px]">{cam.name}</span>
                 {isThreat ? (
-                  <span className="px-1.5 py-0.2 rounded bg-red-950 text-red-400 text-[10px] border border-red-800/80 font-bold animate-pulse">
+                  <span className="px-1.5 py-0.2 rounded bg-red-950 text-red-400 text-[9px] border border-red-800 font-bold">
                     {cam.threat_score} {cam.threat_severity}
                   </span>
                 ) : (
-                  <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 text-[10px]">
+                  <span className="px-1.5 py-0.2 rounded bg-slate-900 text-slate-400 text-[9px]">
                     NORMAL
                   </span>
                 )}

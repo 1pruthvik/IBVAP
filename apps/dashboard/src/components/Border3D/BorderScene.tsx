@@ -24,6 +24,7 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
   const trackMarkerRef = useRef<THREE.Mesh | null>(null);
   const associationLineRef = useRef<THREE.Line | null>(null);
   const cameraNodesMap = useRef<{ [key: string]: THREE.Group }>({});
+  const interactiveObjects = useRef<THREE.Object3D[]>([]);
 
   const [viewMode, setViewMode] = useState<'3D' | 'TOP'>('3D');
 
@@ -40,34 +41,38 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
 
     // 2. Camera Setup
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-    camera.position.set(0, 30, 42);
+    camera.position.set(0, 32, 44);
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
     // 3. Renderer with performance optimizations
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     mountRef.current.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
     // 4. Subtle Ambient & Directional Lighting
-    const ambientLight = new THREE.AmbientLight(0x475569, 1.2);
+    const ambientLight = new THREE.AmbientLight(0x64748b, 1.0);
     scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0x06b6d4, 1.5);
-    dirLight.position.set(10, 30, 20);
+    const dirLight = new THREE.DirectionalLight(0x06b6d4, 1.8);
+    dirLight.position.set(15, 35, 25);
     scene.add(dirLight);
 
     // 5. Grid Ground & Terrain Sector Plane
-    const gridHelper = new THREE.GridHelper(60, 30, 0x0e7490, 0x1e293b);
+    const gridHelper = new THREE.GridHelper(64, 32, 0x0891b2, 0x1e293b);
     gridHelper.position.y = -0.05;
     scene.add(gridHelper);
 
-    // 6. Virtual Fence 3D Boundary (Glowing red/amber line at Z = 8)
+    // 6. Virtual Fence 3D Boundary (Glowing red line at Z = 8)
     const fenceGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-28, 0, 8),
-      new THREE.Vector3(28, 0, 8),
+      new THREE.Vector3(-30, 0, 8),
+      new THREE.Vector3(30, 0, 8),
     ]);
     const fenceMat = new THREE.LineDashedMaterial({
       color: 0xef4444,
@@ -80,8 +85,8 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
     scene.add(fenceLine);
 
     // Fence Vertical Boundary Posts
-    for (let x = -28; x <= 28; x += 7) {
-      const postGeo = new THREE.CylinderGeometry(0.15, 0.15, 3.5, 6);
+    for (let x = -30; x <= 30; x += 6) {
+      const postGeo = new THREE.CylinderGeometry(0.12, 0.12, 3.5, 6);
       const postMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
       const post = new THREE.Mesh(postGeo, postMat);
       post.position.set(x, 1.75, 8);
@@ -90,53 +95,63 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
 
     // 7. Restricted Buffer Zone Outline Polygon
     const bufferGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-20, 0.02, -10),
-      new THREE.Vector3(20, 0.02, -10),
-      new THREE.Vector3(20, 0.02, 7.8),
-      new THREE.Vector3(-20, 0.02, 7.8),
-      new THREE.Vector3(-20, 0.02, -10),
+      new THREE.Vector3(-24, 0.02, -12),
+      new THREE.Vector3(24, 0.02, -12),
+      new THREE.Vector3(24, 0.02, 7.8),
+      new THREE.Vector3(-24, 0.02, 7.8),
+      new THREE.Vector3(-24, 0.02, -12),
     ]);
-    const bufferMat = new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.4 });
+    const bufferMat = new THREE.LineBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.45,
+    });
     const bufferLine = new THREE.Line(bufferGeo, bufferMat);
     scene.add(bufferLine);
 
     // 8. Physical Camera Nodes Setup
     const cameraLocations: { [key: string]: [number, number, number] } = {
-      'CAM-01': [-18, 0, -14],
-      'CAM-02': [-6, 0, -16],
-      'CAM-03': [8, 0, -16],
-      'CAM-04': [18, 0, -14],
+      'CAM-01': [-20, 0, -14],
+      'CAM-02': [-7, 0, -16],
+      'CAM-03': [7, 0, -16],
+      'CAM-04': [20, 0, -14],
+      'CAM-05': [26, 0, -6],
     };
 
     const nodesMap: { [key: string]: THREE.Group } = {};
+    const clickableObjects: THREE.Object3D[] = [];
+
+    // Shared Geometries & Materials for low overhead
+    const poleGeo = new THREE.CylinderGeometry(0.18, 0.18, 5, 8);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
+    const headGeo = new THREE.BoxGeometry(0.9, 0.6, 1.2);
 
     Object.entries(cameraLocations).forEach(([camId, [cx, cy, cz]]) => {
       const camGroup = new THREE.Group();
       camGroup.position.set(cx, cy, cz);
+      camGroup.userData = { cameraId: camId, type: 'camera' };
 
       // Camera Pole
-      const poleGeo = new THREE.CylinderGeometry(0.2, 0.2, 5, 8);
-      const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
       const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.y = 2.5;
       camGroup.add(pole);
 
       // Camera Housing Head
-      const headGeo = new THREE.BoxGeometry(0.8, 0.6, 1.2);
       const headMat = new THREE.MeshStandardMaterial({
         color: camId === activeCameraId ? 0x06b6d4 : 0x64748b,
       });
       const head = new THREE.Mesh(headGeo, headMat);
       head.position.set(0, 5, 0);
       head.rotation.x = 0.3;
+      head.userData = { cameraId: camId, type: 'camera' };
       camGroup.add(head);
 
       // Coverage Cones / Frustums
-      const coneGeo = new THREE.ConeGeometry(7, 18, 12, 1, true);
+      const coneGeo = new THREE.ConeGeometry(7.5, 18, 12, 1, true);
       const coneMat = new THREE.MeshBasicMaterial({
         color: camId === activeCameraId ? 0x06b6d4 : 0x0284c7,
         transparent: true,
-        opacity: camId === activeCameraId ? 0.18 : 0.06,
+        opacity: camId === activeCameraId ? 0.22 : 0.06,
         wireframe: true,
       });
       const cone = new THREE.Mesh(coneGeo, coneMat);
@@ -146,13 +161,15 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
 
       scene.add(camGroup);
       nodesMap[camId] = camGroup;
+      clickableObjects.push(head);
     });
 
     cameraNodesMap.current = nodesMap;
+    interactiveObjects.current = clickableObjects;
 
     // 9. Tracked Person Marker (P-104)
     const markerGroup = new THREE.Group();
-    const markerCoreGeo = new THREE.SphereGeometry(0.7, 12, 12);
+    const markerCoreGeo = new THREE.SphereGeometry(0.75, 12, 12);
     const markerCoreMat = new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0xef4444,
@@ -165,19 +182,53 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
     // Directional Motion Arrow Vector
     const arrowDir = new THREE.Vector3(0, 0, 1).normalize();
     const arrowOrigin = new THREE.Vector3(0, 1.0, 0);
-    const arrowHelper = new THREE.ArrowHelper(arrowDir, arrowOrigin, 3.5, 0xef4444, 0.8, 0.5);
+    const arrowHelper = new THREE.ArrowHelper(arrowDir, arrowOrigin, 3.8, 0xef4444, 0.8, 0.5);
     markerGroup.add(arrowHelper);
+
+    // Track path trajectory points (Historical trail)
+    const trailPoints = [
+      new THREE.Vector3(1, 0.1, -8),
+      new THREE.Vector3(2.5, 0.1, -4),
+      new THREE.Vector3(3.2, 0.1, 0),
+      new THREE.Vector3(4, 0.1, 3.5),
+    ];
+    const trailGeo = new THREE.BufferGeometry().setFromPoints(trailPoints);
+    const trailMat = new THREE.LineDashedMaterial({
+      color: 0xf97316,
+      dashSize: 0.8,
+      gapSize: 0.4,
+      linewidth: 2,
+    });
+    const trailLine = new THREE.Line(trailGeo, trailMat);
+    trailLine.computeLineDistances();
+    scene.add(trailLine);
+
+    // Projected Time-to-Fence vector to boundary (Z=8)
+    const ttfPoints = [
+      new THREE.Vector3(4, 0.1, 3.5),
+      new THREE.Vector3(4, 0.1, 8.0),
+    ];
+    const ttfGeo = new THREE.BufferGeometry().setFromPoints(ttfPoints);
+    const ttfMat = new THREE.LineDashedMaterial({
+      color: 0xef4444,
+      dashSize: 0.6,
+      gapSize: 0.3,
+      linewidth: 3,
+    });
+    const ttfLine = new THREE.Line(ttfGeo, ttfMat);
+    ttfLine.computeLineDistances();
+    scene.add(ttfLine);
 
     // Set Initial Track Position
     markerGroup.position.set(4, 0, 3.5);
     scene.add(markerGroup);
     trackMarkerRef.current = markerCore;
 
-    // 10. Multi-Camera Corroboration Connection Line (CAM-02 -> Target)
+    // 10. Multi-Camera Corroboration Connection Line (CAM-02 -> Target -> CAM-04)
     const assocPoints = [
-      new THREE.Vector3(-6, 5, -16),
+      new THREE.Vector3(-7, 5, -16),
       new THREE.Vector3(4, 1.0, 3.5),
-      new THREE.Vector3(18, 5, -14),
+      new THREE.Vector3(20, 5, -14),
     ];
     const assocGeo = new THREE.BufferGeometry().setFromPoints(assocPoints);
     const assocMat = new THREE.LineDashedMaterial({
@@ -191,13 +242,18 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
     scene.add(assocLine);
     associationLineRef.current = assocLine;
 
-    // Simple Orbit Controls State
+    // Orbit Controls & Raycasting for Interactive Selection
     let isDragging = false;
     let prevMouseX = 0;
     let prevMouseY = 0;
+    let hasMoved = false;
+
+    const raycaster = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
 
     const onMouseDown = (e: MouseEvent) => {
       isDragging = true;
+      hasMoved = false;
       prevMouseX = e.clientX;
       prevMouseY = e.clientY;
     };
@@ -207,6 +263,10 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
       const deltaX = e.clientX - prevMouseX;
       const deltaY = e.clientY - prevMouseY;
 
+      if (Math.abs(deltaX) > 2 || Math.abs(deltaY) > 2) {
+        hasMoved = true;
+      }
+
       camera.position.x += deltaX * 0.08;
       camera.position.y = Math.max(10, Math.min(60, camera.position.y - deltaY * 0.08));
       camera.lookAt(0, 0, 0);
@@ -215,7 +275,22 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
       prevMouseY = e.clientY;
     };
 
-    const onMouseUp = () => {
+    const onMouseUp = (e: MouseEvent) => {
+      if (!hasMoved && mountRef.current && cameraRef.current) {
+        const rect = mountRef.current.getBoundingClientRect();
+        mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+        raycaster.setFromCamera(mouse, cameraRef.current);
+        const intersects = raycaster.intersectObjects(clickableObjects, true);
+
+        if (intersects.length > 0) {
+          const hit = intersects[0].object;
+          if (hit.userData && hit.userData.cameraId) {
+            onSelectCamera?.(hit.userData.cameraId);
+          }
+        }
+      }
       isDragging = false;
     };
 
@@ -231,10 +306,10 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
     window.addEventListener('mouseup', onMouseUp);
     dom.addEventListener('wheel', onWheel);
 
-    // Animation Render Loop
+    // Animation Loop
     let angle = 0;
     const animate = () => {
-      angle += 0.01;
+      angle += 0.012;
       if (markerCoreMat) {
         markerCoreMat.emissiveIntensity = 0.5 + Math.sin(angle * 3) * 0.4;
       }
@@ -279,66 +354,65 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
           (child.material as THREE.MeshBasicMaterial).opacity = isSelected ? 0.22 : 0.06;
           (child.material as THREE.MeshBasicMaterial).color.set(isSelected ? 0x06b6d4 : 0x0284c7);
         }
+        if (child instanceof THREE.Mesh && child.geometry instanceof THREE.BoxGeometry) {
+          (child.material as THREE.MeshStandardMaterial).color.set(isSelected ? 0x06b6d4 : 0x64748b);
+        }
       });
     });
   }, [activeCameraId]);
 
   const resetView = () => {
     if (!cameraRef.current) return;
-    cameraRef.current.position.set(0, 30, 42);
+    cameraRef.current.position.set(0, 32, 44);
     cameraRef.current.lookAt(0, 0, 0);
+    setViewMode('3D');
   };
 
   const setTopView = () => {
     if (!cameraRef.current) return;
-    cameraRef.current.position.set(0, 50, 0.1);
+    cameraRef.current.position.set(0, 52, 0.1);
     cameraRef.current.lookAt(0, 0, 0);
     setViewMode('TOP');
   };
 
-  const setPerspectiveView = () => {
-    resetView();
-    setViewMode('3D');
-  };
-
   return (
-    <div className="cmd-panel relative w-full h-full min-h-[300px] flex flex-col bg-[#060913] border border-slate-800 rounded-lg overflow-hidden">
+    <div className="cmd-panel relative w-full h-full min-h-[220px] flex flex-col bg-[#060913] border border-slate-800/90 rounded-md overflow-hidden">
       {/* 3D Viewport Controls Header */}
-      <div className="absolute top-2.5 left-3 z-10 flex items-center space-x-2">
-        <div className="flex items-center space-x-1.5 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-slate-200 text-xs font-mono">
+      <div className="absolute top-2 left-3 z-10 flex items-center space-x-2">
+        <div className="flex items-center space-x-1.5 px-2 py-0.5 rounded bg-slate-950/90 border border-slate-700 text-slate-200 text-xs font-mono">
           <Layers className="w-3.5 h-3.5 text-cyan-400" />
-          <span>3D BORDER SECTOR VIEW</span>
+          <span className="font-semibold">TACTICAL SECTOR HUD</span>
         </div>
 
         {threatEvent?.direction && (
-          <div className="px-2 py-0.5 rounded bg-red-950/80 border border-red-800 text-red-300 text-[10px] font-mono flex items-center space-x-1">
+          <div className="px-2 py-0.5 rounded bg-red-950/85 border border-red-800/80 text-red-300 text-[10px] font-mono flex items-center space-x-1 font-semibold">
             <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-ping" />
-            <span>THREAT TRACK: {threatEvent.track_id} (TTF: {threatEvent.ttf_seconds || 22}s)</span>
+            <span>P-104 → FENCE: {threatEvent.ttf_seconds || 22}s</span>
           </div>
         )}
       </div>
 
       {/* Camera & Reset Action Buttons */}
-      <div className="absolute top-2.5 right-3 z-10 flex items-center space-x-1 text-xs font-mono">
+      <div className="absolute top-2 right-3 z-10 flex items-center space-x-1 text-xs font-mono">
         <button
-          onClick={setPerspectiveView}
-          className={`px-2 py-1 rounded border transition ${
-            viewMode === '3D' ? 'bg-cyan-950 border-cyan-600 text-cyan-300' : 'bg-slate-900 border-slate-700 text-slate-400'
+          onClick={resetView}
+          className={`px-2 py-0.5 rounded border text-[11px] transition ${
+            viewMode === '3D' ? 'bg-cyan-950 border-cyan-600 text-cyan-300 font-bold' : 'bg-slate-950 border-slate-800 text-slate-400'
           }`}
         >
           3D
         </button>
         <button
           onClick={setTopView}
-          className={`px-2 py-1 rounded border transition ${
-            viewMode === 'TOP' ? 'bg-cyan-950 border-cyan-600 text-cyan-300' : 'bg-slate-900 border-slate-700 text-slate-400'
+          className={`px-2 py-0.5 rounded border text-[11px] transition ${
+            viewMode === 'TOP' ? 'bg-cyan-950 border-cyan-600 text-cyan-300 font-bold' : 'bg-slate-950 border-slate-800 text-slate-400'
           }`}
         >
           TOP
         </button>
         <button
           onClick={resetView}
-          className="flex items-center space-x-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition"
+          className="flex items-center space-x-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 transition text-[11px]"
           title="Reset Camera Position"
         >
           <RotateCcw className="w-3 h-3 text-cyan-400" />
@@ -350,7 +424,7 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
       <div ref={mountRef} className="w-full h-full flex-1 cursor-grab active:cursor-grabbing" />
 
       {/* Footer Legend */}
-      <div className="absolute bottom-2 left-3 z-10 flex items-center space-x-3 text-[10px] font-mono text-slate-400 bg-slate-900/80 px-2 py-0.5 rounded border border-slate-800">
+      <div className="absolute bottom-2 left-3 z-10 flex items-center space-x-3 text-[10px] font-mono text-slate-400 bg-slate-950/85 px-2 py-0.5 rounded border border-slate-800">
         <div className="flex items-center space-x-1">
           <span className="w-2 h-0.5 bg-red-500 inline-block" />
           <span>Virtual Fence</span>
@@ -361,7 +435,7 @@ export const BorderScene: React.FC<BorderSceneProps> = ({
         </div>
         <div className="flex items-center space-x-1">
           <span className="w-2 h-0.5 bg-cyan-400 inline-block" />
-          <span>Cross-Cam Corroboration</span>
+          <span>Cross-Cam Re-ID</span>
         </div>
       </div>
     </div>
