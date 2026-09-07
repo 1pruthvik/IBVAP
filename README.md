@@ -1,4 +1,4 @@
-# IBVAP — Intelligent Border Video Analytics Platform
+# IBVAP— Intelligent Border Video Analytics Platform
 
 [![Team](https://img.shields.io/badge/Team-Infinite%20Horizons-blue.svg)](https://github.com/1pruthvik/IBVAP)
 [![SIH](https://img.shields.io/badge/SIH%202026-PS%2026187-green.svg)](https://github.com/1pruthvik/IBVAP)
