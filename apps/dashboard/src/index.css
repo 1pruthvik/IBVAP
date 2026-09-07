@@ -29,18 +29,19 @@ body {
   color: var(--text-primary);
   overflow-x: hidden;
   user-select: none;
+  font-family: 'Inter', sans-serif;
 }
 
 .font-mono {
   font-family: 'JetBrains Mono', monospace;
 }
 
-/* Command Centre Panel Styling */
+/* Base Command Centre Panel Styling */
 .cmd-panel {
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(12px);
 }
 
@@ -87,6 +88,14 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(6, 182, 212, 0.5);
+}
+
+/* Grid & Layout Fallbacks */
+@media (min-width: 1024px) {
+  .lg\:col-span-5 { grid-column: span 5 / span 5 !important; }
+  .lg\:col-span-4 { grid-column: span 4 / span 4 !important; }
+  .lg\:col-span-3 { grid-column: span 3 / span 3 !important; }
+  .lg\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)) !important; }
 }
 
 /* Reduced motion support */
