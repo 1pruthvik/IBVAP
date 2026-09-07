@@ -80,9 +80,13 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Logs
+# Logs and Tests
 logs/
 *.log
+.coverage
+.pytest_cache/
+htmlcov/
+data/outbox/
 
 # OS generated
 .DS_Store

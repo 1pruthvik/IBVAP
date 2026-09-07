@@ -1,4 +1,5 @@
 """Database Package."""
-from .session import get_db, SessionLocal, engine
+from apps.backend.database.base import Base
+from apps.backend.database.session import get_db, AsyncSessionLocal, engine
 
-__all__ = ["get_db", "SessionLocal", "engine"]
+__all__ = ["Base", "get_db", "AsyncSessionLocal", "engine"]
