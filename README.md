@@ -7,7 +7,6 @@
 IBVAP is a software-defined AI video analytics layer designed to operate seamlessly on top of existing IP CCTV infrastructure for border surveillance and threat detection.
 
 ---
-hi
 ## 🚀 Core Architecture Flow
 
 ```text
