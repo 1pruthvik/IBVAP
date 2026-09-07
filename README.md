@@ -40,7 +40,7 @@ COMMAND DASHBOARD FOR OPERATOR
 | Member | Main Role | Dedicated Branch | Primary Module Area |
 |---|---|---|---|
 | **Pruthvik** | Team Lead + System Architect + Threat Intelligence + Integration | `feature/pruthvik-core` | `apps/inference/threat/`, `docs/`, System Flow |
-| **Sravani** | Computer Vision Detection Support | `feature/sravani-detection` | `apps/inference/detector/` |
+| **Shravani** | Computer Vision Detection Support | `feature/sravani-detection` | `apps/inference/detector/` |
 | **Ujwal** | Video Pipeline + Edge Deployment | `feature/ujwal-video-edge` | `apps/inference/pipeline/`, Edge Runtime, Buffer |
 | **Nivish** | Backend + Database + Evidence | `feature/nivish-backend` | `apps/backend/`, Storage, WebSockets |
 | **Sanjana** | Research + Documentation + PPT | `feature/sanjana-research` | `docs/`, Research, Presentation |
