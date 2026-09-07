@@ -90,8 +90,6 @@ IBVAP/
 ├── docs/                   # Architecture & documentation
 ├── scripts/                # Utility & execution scripts
 ├── tests/                  # Unit and integration tests
-├── docker/                 # Container definitions
-├── docker-compose.yml      # Infrastructure setup
 ├── requirements.txt        # Python dependencies
 └── README.md
 ```
@@ -124,12 +122,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-### 3. Launch Services (Docker)
-```bash
-docker-compose up -d
-```
-
-### 4. Run Backend API
+### 3. Run Backend API
 ```bash
 uvicorn apps.backend.main:app --reload --port 8000
 ```
