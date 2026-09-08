@@ -24,7 +24,7 @@ class CameraConfig:
 class CameraManager:
     """Manages ingestion streams and quality telemetry across all border cameras."""
 
-    def __init__(self, config_path: str = "configs/cameras.yaml", use_synthetic_fallback: bool = True):
+    def __init__(self, config_path: str = "configs/cameras.yaml", use_synthetic_fallback: bool = False):
         self.config_path = config_path
         self.use_synthetic_fallback = use_synthetic_fallback
         self.readers: Dict[str, VideoStreamReader] = {}
@@ -34,19 +34,14 @@ class CameraManager:
     def load_configs(self) -> List[CameraConfig]:
         """Load camera definitions from YAML configuration file."""
         if not os.path.exists(self.config_path):
-            logger.warning(f"Config path {self.config_path} not found. Using default demo cameras.")
-            default_cams = [
-                CameraConfig("CAM-01", "North Perimeter Gate", "data/videos/cam01.mp4", True),
-                CameraConfig("CAM-02", "East Fence Line", "data/videos/cam02.mp4", True),
-            ]
-            self.configs = {c.camera_id: c for c in default_cams}
-            return default_cams
+            logger.info(f"Config path {self.config_path} not found.")
+            return []
 
         with open(self.config_path, "r") as f:
             data = yaml.safe_load(f) or {}
 
         cams = []
-        for item in data.get("cameras", []):
+        for item in data.get("cameras", []) or []:
             cfg = CameraConfig(**item)
             self.configs[cfg.camera_id] = cfg
             cams.append(cfg)

@@ -26,13 +26,15 @@ class EdgePipelineOrchestrator:
     def __init__(
         self,
         config_path: str = "configs/cameras.yaml",
-        use_synthetic_fallback: bool = True,
-        on_frame_callback: Optional[Callable[[str, np.ndarray, float], None]] = None
+        use_synthetic_fallback: bool = False,
+        on_frame_callback: Optional[Callable[[str, np.ndarray, float], None]] = None,
+        on_evidence_saved_callback: Optional[Callable[[str, str, str], None]] = None
     ):
         self.camera_manager = CameraManager(config_path=config_path, use_synthetic_fallback=use_synthetic_fallback)
         self.scheduler = FrameScheduler()
         self.buffers: Dict[str, CircularFrameBuffer] = {}
         self.on_frame_callback = on_frame_callback
+        self.on_evidence_saved_callback = on_evidence_saved_callback
         self.is_running = False
 
     def start(self):
@@ -79,10 +81,37 @@ class EdgePipelineOrchestrator:
 
         return telemetry
 
-    def trigger_evidence_capture(self, camera_id: str, event_id: str, event_time: float) -> Optional[str]:
-        """Trigger circular buffer to export snapshot and evidence clip."""
+    def trigger_evidence_capture(
+        self,
+        camera_id: str,
+        event_id: str,
+        event_time: float,
+        pre_seconds: int = 5,
+        post_seconds: int = 10
+    ) -> Optional[str]:
+        """Trigger automated 15-second evidence clip (5s pre + 10s post) and snapshot."""
         buf = self.buffers.get(camera_id)
         if not buf:
             return None
-        buf.save_snapshot(event_id)
-        return buf.save_evidence_clip(event_id, event_time, pre_seconds=5, post_seconds=5)
+
+        # 1. Save instantaneous high-res forensic snapshot
+        snapshot_path = buf.save_snapshot(event_id)
+
+        # 2. Schedule automated 15-second evidence clip
+        def on_clip_complete(clip_path: str):
+            if self.on_evidence_saved_callback:
+                self.on_evidence_saved_callback(event_id, snapshot_path or "", clip_path)
+
+        buf.schedule_evidence_clip(
+            event_id=event_id,
+            event_timestamp=event_time,
+            pre_seconds=pre_seconds,
+            post_seconds=post_seconds,
+            callback=on_clip_complete
+        )
+
+        return snapshot_path
+
+    def update_camera_risk(self, camera_id: str, severity: str):
+        """Update threat severity level to adapt frame rate (LOW -> 5 FPS, CRITICAL -> 25 FPS)."""
+        self.scheduler.set_risk_level(camera_id, severity)
