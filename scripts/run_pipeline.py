@@ -1,6 +1,7 @@
-"""Pipeline Runner CLI for IBVAP Edge Stream Ingestion and Threat Detection."""
+"""Pipeline Runner CLI for IBVAP Edge Stream Ingestion, Threat Detection, and Live Demos."""
 import argparse
 import json
+import logging
 import os
 import sys
 import time
@@ -13,12 +14,16 @@ from apps.inference.tracker import TrackObject
 from apps.inference.pipeline.orchestrator import CoreAIOrchestrator
 from apps.inference.reid.schemas import TrackObservation
 from apps.inference.evidence.schemas import EvidenceCandidate
+from apps.inference.pipeline.edge_pipeline import EdgePipelineOrchestrator
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger("IBVAP-Runner")
 
 
 def run_synthetic_demo(scenario: str = "critical", camera_id: str = "CAM-01"):
     """Run an explainable synthetic demonstration scenario."""
     print("=" * 70)
-    print(f"  IBVAP - Intelligent Border Video Analytics Platform")
+    print("  IBVAP - Intelligent Border Video Analytics Platform")
     print(f"  SCENARIO RUNNER: [{scenario.upper()}] on [{camera_id}]")
     print("=" * 70)
 
@@ -143,9 +148,40 @@ def run_synthetic_demo(scenario: str = "critical", camera_id: str = "CAM-01"):
     print("\n" + "=" * 70)
 
 
+def run_live_edge_pipeline(config_path: str = "configs/cameras.yaml"):
+    """Run continuous multi-camera edge ingestion and circular buffer loop."""
+    print("=" * 70)
+    print("  IBVAP Intelligent Border Video Analytics Platform")
+    print("  Live Multi-Camera Edge Ingestion & Pipeline Orchestrator")
+    print("=" * 70)
+
+    ai_orchestrator = CoreAIOrchestrator()
+
+    def on_frame(cam_id: str, frame, ts: float):
+        pass
+
+    edge_orchestrator = EdgePipelineOrchestrator(
+        config_path=config_path,
+        use_synthetic_fallback=True,
+        on_frame_callback=on_frame,
+    )
+
+    try:
+        edge_orchestrator.start()
+        print("[+] Multi-camera edge pipeline running. Press Ctrl+C to terminate.")
+        while True:
+            telemetry = edge_orchestrator.process_step()
+            time.sleep(0.02)
+    except KeyboardInterrupt:
+        print("\n[*] Stopping pipeline...")
+    finally:
+        edge_orchestrator.stop()
+        print("[+] Clean shutdown complete.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="IBVAP Pipeline CLI Runner")
-    parser.add_argument("--source", type=str, default=None, help="Video source path or RTSP URL")
+    parser.add_argument("--edge", action="store_true", help="Run live continuous multi-camera edge ingestion loop")
     parser.add_argument("--camera", type=str, default="CAM-01", help="Camera ID (e.g. CAM-01)")
     parser.add_argument(
         "--demo-scenario",
@@ -156,9 +192,8 @@ def main():
     )
     args = parser.parse_args()
 
-    if args.source and os.path.exists(args.source):
-        print(f"Running on video source: {args.source}")
-        # When video file exists, standard video loop can be run with detector + orchestrator
+    if args.edge:
+        run_live_edge_pipeline()
     else:
         run_synthetic_demo(scenario=args.demo_scenario, camera_id=args.camera)
 
