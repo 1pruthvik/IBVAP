@@ -63,12 +63,12 @@ class TrackHistoryManager:
         self._tracks.pop(track_id, None)
 
     def clear(self):
-        """Reset all track histories."""
+        """Clear all active tracks."""
         self._tracks.clear()
 
 
 class MovementEngine:
-    """Analyzes trajectory history to estimate speed, movement state, loitering, and direction."""
+    """Computes velocity vectors, movement direction relative to fence, and dwell/loitering."""
 
     def __init__(
         self,
@@ -79,6 +79,15 @@ class MovementEngine:
         self.min_movement_speed_px = min_movement_speed_px
         self.loitering_radius_px = loitering_radius_px
         self.min_dwell_seconds = min_dwell_seconds
+        # track_id -> first_seen_timestamp
+        self._first_seen: Dict[str, float] = {}
+        # track_id -> (anchor_x, anchor_y, anchor_timestamp)
+        self._loiter_anchors: Dict[str, Tuple[float, float, float]] = {}
+
+    def clear(self):
+        """Clear all tracked first seen and loiter anchors."""
+        self._first_seen.clear()
+        self._loiter_anchors.clear()
 
     def analyze_movement(
         self,

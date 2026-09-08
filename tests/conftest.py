@@ -5,7 +5,7 @@ import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
-from apps.backend.database.base import Base
+from apps.backend.models import Base
 from apps.backend.database.session import get_db
 from apps.backend.main import app
 from apps.backend.core.config import settings

@@ -142,3 +142,10 @@ class ContextEngine:
         """Cleanup internal state for completed or lost tracks."""
         self.history_manager.remove_track(track_id)
         self.ttf_engine.remove_track(track_id)
+
+    def clear(self):
+        """Clear all active track histories and spatial states."""
+        self.history_manager.clear()
+        self.ttf_engine.clear()
+        if hasattr(self.movement_engine, "clear"):
+            self.movement_engine.clear()
