@@ -11,3 +11,8 @@ class TrackObject(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     camera_id: str = Field(..., description="Camera ID e.g. CAM-01")
     timestamp: str = Field(..., description="ISO 8601 Timestamp")
+
+
+from .tracker import ByteTrackTracker, ByteTracker
+
+__all__ = ["TrackObject", "ByteTrackTracker", "ByteTracker"]
