@@ -1,7 +1,10 @@
 """YOLO-based Object Detector for IBVAP."""
-from typing import List, Optional
+import logging
+from typing import List, Optional, Union
 import numpy as np
 from .schemas import DetectionResult
+
+logger = logging.getLogger(__name__)
 
 
 class ObjectDetector:
@@ -9,10 +12,22 @@ class ObjectDetector:
 
     TARGET_CLASSES = {"person", "car", "truck", "bus", "motorcycle"}
 
-    def __init__(self, model_path: str = "models/yolov8n.pt", conf_threshold: float = 0.5, device: str = "cpu"):
+    def __init__(
+        self,
+        model_path: str = "yolo11n.pt",
+        conf_threshold: float = 0.5,
+        device: Optional[Union[str, int]] = None,
+    ):
         self.model_path = model_path
         self.conf_threshold = conf_threshold
-        self.device = device
+        if device is not None:
+            self.device = device
+        else:
+            try:
+                import torch
+                self.device = 0 if torch.cuda.is_available() else "cpu"
+            except Exception:
+                self.device = "cpu"
         self.model = None
 
     def load_model(self):
@@ -21,7 +36,7 @@ class ObjectDetector:
             from ultralytics import YOLO
             self.model = YOLO(self.model_path)
         except Exception as e:
-            # Fallback or stub for environment initialization
+            logger.exception("Failed to load YOLO model from %s: %s", self.model_path, e)
             self.model = None
 
     def detect(self, frame: np.ndarray) -> List[DetectionResult]:
