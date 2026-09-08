@@ -1,42 +1,39 @@
 """Camera management and health APIs."""
+import os
+import yaml
 from typing import List, Dict
 from fastapi import APIRouter
 
 router = APIRouter()
+CONFIG_PATH = "configs/cameras.yaml"
+
+
+def _read_cameras_config() -> List[Dict]:
+    if not os.path.exists(CONFIG_PATH):
+        return []
+    with open(CONFIG_PATH, "r") as f:
+        data = yaml.safe_load(f) or {}
+    return data.get("cameras", []) or []
 
 
 @router.get("", response_model=List[Dict])
 async def list_cameras():
-    """List all registered cameras."""
-    return [
-        {
-            "camera_id": "CAM-01",
-            "name": "North Perimeter Gate",
-            "location": "Sector 1A",
-            "status": "online",
-            "fps": 25,
-            "latency_ms": 45
-        },
-        {
-            "camera_id": "CAM-02",
-            "name": "East Fence Line",
-            "location": "Sector 2B",
-            "status": "online",
-            "fps": 24,
-            "latency_ms": 50
-        }
-    ]
+    """List all registered cameras from real config."""
+    return _read_cameras_config()
 
 
 @router.get("/{camera_id}/health")
 async def get_camera_health(camera_id: str):
     """Retrieve operational telemetry for a specific camera."""
+    cameras = _read_cameras_config()
+    cam = next((c for c in cameras if c.get("camera_id") == camera_id), None)
+    if not cam:
+        return {"camera_id": camera_id, "status": "not_configured"}
+
     return {
         "camera_id": camera_id,
-        "status": "online",
-        "fps": 25,
-        "latency_ms": 42,
-        "blur_score": 0.12,
-        "frozen": False,
-        "dropped_frames": 0
+        "name": cam.get("name"),
+        "status": "online" if cam.get("enabled", True) else "disabled",
+        "fps": cam.get("fps", 0),
+        "source": cam.get("source"),
     }
