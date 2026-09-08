@@ -66,11 +66,19 @@ class ThreatRulesConfig:
             self.ttf_config = data["time_to_fence"]
 
     def get_signal_weight(self, signal_name: str) -> int:
-        """Get weight for a context signal."""
-        context_weights = self.weights.get("context_signals", {})
-        return int(context_weights.get(signal_name, 0))
+        """Get weight for a context signal across all category sections or flat dict."""
+        if "context_signals" in self.weights and isinstance(self.weights["context_signals"], dict):
+            if signal_name in self.weights["context_signals"]:
+                return self.weights["context_signals"][signal_name]
+
+        for cat in ("spatial", "kinematic", "temporal", "specialist_ai", "cross_camera"):
+            if cat in self.weights and isinstance(self.weights[cat], dict):
+                if signal_name in self.weights[cat]:
+                    return self.weights[cat][signal_name]
+
+        return DEFAULT_WEIGHTS.get("context_signals", {}).get(signal_name, 0)
 
     def get_base_weight(self, object_type: str) -> int:
-        """Get baseline presence weight for an object class."""
+        """Get base detection presence weight for an object type."""
         base_weights = self.weights.get("base_detection", {})
-        return int(base_weights.get(object_type.lower(), 10))
+        return base_weights.get(object_type.lower(), 10)

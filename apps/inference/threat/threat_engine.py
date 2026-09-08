@@ -1,20 +1,10 @@
 """Explainable Threat Fusion & Scoring Engine for IBVAP.
 
-Fuses multi-dimensional border surveillance signals:
-1. Base Object Type (Person, Vehicle, Drone, etc.)
-2. Spatial Boundaries (Restricted Zone, Buffer Zone, Virtual Fence Proximity/Crossing, TTF)
-3. Kinematics & Behavior (Direction, Velocity, Loitering, Crawling/Prone, Group Clustering)
-4. Temporal & Environmental Context (Night Movement, Low-Visibility Fog)
-5. Specialist AI Corroboration (Blacklisted/Unregistered ANPR Plates, Masked Faces)
-6. Cross-Camera Intelligence (Multi-Camera Re-ID Confirmation, Transition Timing)
-7. Synergistic Multipliers & False-Positive Dampeners (Patrol Whitelist)
-8. Alert Debouncing & State Tracking
+Orchestrates context signals, severity classification, explainable reasoning,
+event lifecycle tracking, debouncing, and escalation/de-escalation.
 """
-import os
 import uuid
 import time
-import yaml
-import logging
 from typing import Dict, List, Optional, Tuple, Union
 
 from .schemas import (
@@ -28,8 +18,6 @@ from .scoring import ThreatScorer
 from .severity import classify_severity
 from .reasoning import get_reason_label, build_explanation_list
 from apps.inference.context.schemas import ContextAnalysisResult, DirectionState
-
-logger = logging.getLogger(__name__)
 
 
 class ThreatFusionEngine:
@@ -86,7 +74,6 @@ class ThreatFusionEngine:
         toward_fence = is_toward_fence if is_toward_fence is not None else direction_toward_fence
         cross_cam = has_cross_camera if has_cross_camera is not None else has_cross_camera_match
 
-        # Direct evaluation
         eval_result = self.scorer.evaluate(
             object_type=object_type,
             in_restricted_zone=in_restricted_zone,
@@ -102,29 +89,27 @@ class ThreatFusionEngine:
         score = eval_result.threat_score
         reasons = list(eval_result.reasons)
 
-        # Extended specialist AI & behavioral bonuses/dampeners
         if is_stealth_crawling:
             score += 25
-            reasons.append("stealth_crawling_detected")
+            reasons.append("stealth_crawling")
         if is_blacklisted_plate:
             score += 40
-            reasons.append("blacklisted_license_plate")
+            reasons.append("blacklisted_plate")
         if is_sudden_acceleration:
             score += 15
-            reasons.append("sudden_velocity_acceleration")
+            reasons.append("sudden_acceleration")
         if is_unauthorized_vehicle:
             score += 25
-            reasons.append("unauthorized_vehicle_incursion")
+            reasons.append("unauthorized_vehicle")
         if is_masked_face:
             score += 15
-            reasons.append("masked_or_obscured_face")
+            reasons.append("masked_face")
         if is_whitelisted_patrol:
             score = max(0, score - 60)
-            reasons.append("whitelisted_friendly_patrol")
+            reasons.append("whitelisted_patrol")
         if is_degraded_quality:
             score = max(0, score - 10)
 
-        # Synergy bonus for stealth/crawling + night + fence proximity
         if is_stealth_crawling and (is_near_fence or in_restricted_zone) and is_night:
             score = int(score * 1.2)
             reasons.append("synergy_night_stealth_breach")
@@ -186,7 +171,7 @@ class ThreatFusionEngine:
             severity=severity,
             reasons=reasons,
             human_reasons=[get_reason_label(r) for r in reasons],
-            status="NEW"
+            status="ACTIVE"
         )
 
     def evaluate_context(
@@ -194,13 +179,12 @@ class ThreatFusionEngine:
         context: ContextAnalysisResult,
         has_cross_camera: bool = False,
         cross_camera_confidence: Optional[float] = None,
+        event_id: Optional[str] = None,
         best_evidence_camera: Optional[str] = None,
         best_evidence_score: Optional[float] = None,
     ) -> ThreatEvent:
-        """Evaluate full ContextAnalysisResult from spatial engine into ThreatEvent."""
-        now = time.time()
-        track_id = context.track_id
-        is_toward = (context.direction == DirectionState.TOWARDS_FENCE)
+        """Process structured context from ContextEngine and produce a stateful ThreatEvent."""
+        is_toward = (context.direction == DirectionState.TOWARD_FENCE)
 
         eval_result = self.scorer.evaluate(
             object_type=context.object_type,
@@ -211,24 +195,24 @@ class ThreatFusionEngine:
             has_cross_camera=has_cross_camera,
             is_near_fence=context.near_fence,
             detection_confidence=context.detection_confidence,
+            tracking_confidence=context.tracking_confidence,
             ttf_seconds=context.ttf_seconds,
         )
 
-        existing = self._active_events.get(track_id)
-        if existing is None:
-            event_id = f"EVT-{context.camera_id}-{track_id}-{uuid.uuid4().hex[:6].upper()}"
-            status = "NEW"
+        track_id = context.track_id
+        now = context.timestamp_epoch
+
+        # Lifecycle & Debouncing
+        existing_event = self._active_events.get(track_id)
+        if existing_event is not None:
+            assigned_id = existing_event.event_id
+            status = "UPDATED"
         else:
-            event_id = existing.event_id
-            if eval_result.threat_score > existing.threat_score:
-                status = "ESCALATED"
-            elif eval_result.threat_score < existing.threat_score:
-                status = "DE_ESCALATED"
-            else:
-                status = "UPDATED"
+            assigned_id = event_id or f"EVT-{context.camera_id}-{track_id}-{uuid.uuid4().hex[:6].upper()}"
+            status = "ACTIVE"
 
         event = ThreatEvent(
-            event_id=event_id,
+            event_id=assigned_id,
             camera_id=context.camera_id,
             track_id=track_id,
             timestamp=context.timestamp,

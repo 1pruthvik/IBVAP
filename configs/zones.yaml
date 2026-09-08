@@ -1,7 +1,29 @@
-# Zones, Virtual Boundaries & Spatial Topology Configuration
-# Define real camera polygon boundaries, virtual fence lines, and camera graph topology.
-zones: {}
+# Zones & Virtual Fences per Camera
+zones:
+  CAM-01:
+    restricted_polygons:
+      - name: "Buffer Zone Alpha"
+        points: [[100, 200], [500, 200], [500, 600], [100, 600]]
+        severity_multiplier: 1.2
+    virtual_fences:
+      - name: "Border Fence 1"
+        line: [[50, 450], [900, 450]]
+        trigger_direction: "down" # toward fence
+
+  CAM-02:
+    restricted_polygons:
+      - name: "Restricted Perimeter East"
+        points: [[150, 100], [600, 100], [600, 500], [150, 500]]
+        severity_multiplier: 1.5
+    virtual_fences:
+      - name: "Virtual Fence 2"
+        line: [[0, 400], [1000, 400]]
+        trigger_direction: "down"
 
 topology:
-  adjacent_cameras: {}
-  expected_transition_time_seconds: {}
+  adjacent_cameras:
+    CAM-01: ["CAM-02", "CAM-03"]
+    CAM-02: ["CAM-01"]
+    CAM-03: ["CAM-01"]
+  expected_transition_time_seconds:
+    CAM-01_to_CAM-02: [10, 45]

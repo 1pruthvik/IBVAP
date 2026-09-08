@@ -27,13 +27,13 @@ def test_threat_engine_score_bounds_and_severity():
     engine = ThreatFusionEngine()
     
     # 1. Base person only -> LOW
-    score, sev, reasons = engine.compute_threat(object_type="person", confidence=0.9)
+    score, sev, reasons, _ = engine.compute_threat(object_type="person", confidence=0.9)
     assert score <= 25
     assert sev == "LOW"
     assert len(reasons) == 0
 
     # 2. Person + Restricted Zone + Night -> HIGH
-    score_high, sev_high, reasons_high = engine.compute_threat(
+    score_high, sev_high, reasons_high, _ = engine.compute_threat(
         object_type="person",
         in_restricted_zone=True,
         is_night=True,
@@ -45,7 +45,7 @@ def test_threat_engine_score_bounds_and_severity():
     assert "night_movement" in reasons_high
 
     # 3. All signals active -> CRITICAL (capped at 100)
-    score_crit, sev_crit, reasons_crit = engine.compute_threat(
+    score_crit, sev_crit, reasons_crit, _ = engine.compute_threat(
         object_type="person",
         in_restricted_zone=True,
         is_night=True,

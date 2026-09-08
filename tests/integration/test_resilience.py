@@ -90,8 +90,12 @@ async def test_durable_outbox_zero_event_loss(client: AsyncClient, auth_headers:
     assert pending >= 1
 
     # Now recover by draining outbox into the actual database
-    from tests.conftest import TestingSessionLocal
-    outbox_service.session_factory = TestingSessionLocal
+    import sys, os, importlib.util
+    conftest_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "conftest.py"))
+    spec = importlib.util.spec_from_file_location("local_conftest", conftest_path)
+    conftest_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest_mod)
+    outbox_service.session_factory = conftest_mod.TestingSessionLocal
     persisted = await outbox_service.process_outbox()
     assert persisted >= 1
 

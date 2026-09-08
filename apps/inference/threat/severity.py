@@ -22,7 +22,10 @@ def classify_severity(
         score >= medium (50)   -> MEDIUM
         score < medium         -> LOW (or score <= low)
     """
-    th = thresholds or DEFAULT_THRESHOLDS
+    if hasattr(thresholds, "thresholds"):
+        th = thresholds.thresholds
+    else:
+        th = thresholds or DEFAULT_THRESHOLDS
     crit_th = th.get("critical", 85)
     high_th = th.get("high", 70)
     med_th = th.get("medium", 50)

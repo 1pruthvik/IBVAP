@@ -6,6 +6,7 @@ Features:
 - Exponential backoff auto-reconnection for lost streams.
 - Synthetic stream fallback for offline edge testing and verification.
 """
+import os
 import time
 import logging
 import threading
@@ -67,6 +68,16 @@ class VideoStreamReader:
     def _connect(self) -> bool:
         """Attempt to open video stream."""
         self._release_capture()
+        if not self.source or self.source == "synthetic":
+            self.is_connected = False
+            return False
+
+        # Fast fail if local file does not exist
+        if not self.source.startswith(("rtsp://", "http://", "https://", "rtsps://")):
+            if not os.path.exists(self.source):
+                self.is_connected = False
+                return False
+
         try:
             self.cap = cv2.VideoCapture(self.source)
             if self.cap and self.cap.isOpened():
