@@ -53,6 +53,8 @@ models/*
 *.engine
 *.weights
 *.tflite
+.insightface/
+.EasyOCR/
 
 # Data files and media (keep .gitkeep)
 data/videos/*
@@ -80,10 +82,16 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Logs
+# Logs and Tests
 logs/
 *.log
+.coverage
+.pytest_cache/
+htmlcov/
+data/outbox/
 
 # OS generated
 .DS_Store
 Thumbs.db
+
+runs/

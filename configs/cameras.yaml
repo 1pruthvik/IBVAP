@@ -1,31 +1,61 @@
-# Camera Stream Configuration for IBVAP
+# Camera Stream Configuration for IBVAP - 6 Border Sector Nodes
 cameras:
   - camera_id: "CAM-01"
     name: "North Perimeter Gate"
-    location: "Sector 1A"
-    source: "data/videos/test_perimeter_01.mp4" # Or RTSP URL e.g., "rtsp://localhost:8554/cam01"
-    source_type: "file" # "rtsp" or "file"
-    fps: 25
+    location: "Sector 1A - North Post"
+    source: "data/videos/test_perimeter_01.mp4"
+    source_type: "file"
+    fps: 25.0
     enabled: true
     latitude: 31.1048
     longitude: 77.1734
 
   - camera_id: "CAM-02"
-    name: "East Fence Line"
-    location: "Sector 2B"
+    name: "East Fence Line Alpha"
+    location: "Sector 2B - East Ridge"
     source: "data/videos/test_fence_02.mp4"
     source_type: "file"
-    fps: 25
+    fps: 25.0
     enabled: true
     latitude: 31.1055
     longitude: 77.1742
 
   - camera_id: "CAM-03"
     name: "Main Checkpoint Approach"
-    location: "Sector 1B"
+    location: "Sector 1B - Checkpoint"
     source: "data/videos/test_checkpoint_03.mp4"
     source_type: "file"
-    fps: 25
+    fps: 25.0
     enabled: true
     latitude: 31.1042
     longitude: 77.1729
+
+  - camera_id: "CAM-04"
+    name: "West Ravine Sentry"
+    location: "Sector 3A - West Corridor"
+    source: "data/videos/test_ravine_04.mp4"
+    source_type: "file"
+    fps: 25.0
+    enabled: true
+    latitude: 31.1035
+    longitude: 77.1715
+
+  - camera_id: "CAM-05"
+    name: "South Buffer Zone"
+    location: "Sector 4C - South Outpost"
+    source: "data/videos/test_buffer_05.mp4"
+    source_type: "file"
+    fps: 25.0
+    enabled: true
+    latitude: 31.1021
+    longitude: 77.1708
+
+  - camera_id: "CAM-06"
+    name: "Perimeter Thermal Turret"
+    location: "Sector 2A - High Mast"
+    source: "data/videos/test_thermal_06.mp4"
+    source_type: "file"
+    fps: 30.0
+    enabled: true
+    latitude: 31.1062
+    longitude: 77.1750

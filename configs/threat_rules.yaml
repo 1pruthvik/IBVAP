@@ -1,31 +1,90 @@
-# Threat Fusion Rules and Weights Configuration
-# All weights are customizable and dynamically normalized.
+# ====================================================================
+# IBVAP Comprehensive Threat Fusion Engine & Rules Configuration
+# Multi-dimensional signal weights, thresholds, synergies, and dampeners.
+# ====================================================================
 
 weights:
+  # 1. Base Object Type
   base_detection:
     person: 10
     vehicle: 10
     truck: 15
-  
-  context_signals:
+    motorcycle: 12
+    unknown: 5
+
+  # 2. Spatial & Boundary Incursion Signals
+  spatial:
     restricted_zone: 25
-    night_movement: 15
+    buffer_zone: 15
+    near_virtual_fence: 20
+    virtual_fence_crossing: 40
+    time_to_fence_critical: 25   # TTF <= 15 seconds
+    time_to_fence_warning: 15    # TTF <= 30 seconds
+
+  # 3. Kinematic & Behavioral Signals
+  kinematic:
     toward_fence: 20
+    away_from_fence: -10         # Negative weight (moving away decreases threat)
     loitering: 15
-    cross_camera_confirmation: 15
-    near_virtual_fence: 15
-    sudden_acceleration: 10
+    sudden_acceleration: 15      # Running / high velocity
+    stealth_crawling: 20         # Low aspect ratio target crawling in grass
+    group_cluster: 15            # Multiple targets moving in coordinated pack
+    stationary_vehicle_drop: 20  # Vehicle stops and drops off pedestrian
 
+  # 4. Temporal & Environmental Context
+  temporal:
+    night_movement: 15
+    low_visibility_fog: 10
+
+  # 5. Specialist AI Corroboration
+  specialist_ai:
+    unauthorized_vehicle: 25
+    blacklisted_plate: 35
+    masked_or_obscured_face: 15
+    person_vehicle_rendezvous: 20
+
+  # 6. Cross-Camera Intelligence
+  cross_camera:
+    cross_camera_confirmed: 20
+    transition_time_anomaly: 15
+
+# Synergistic Multipliers (Compound Threats)
+# When deadly combinations occur, apply synergy multiplier to fused score
+synergies:
+  night_and_restricted_fence:
+    signals: ["restricted_zone", "night_movement", "toward_fence"]
+    multiplier: 1.25
+
+  stealth_breach:
+    signals: ["stealth_crawling", "near_virtual_fence"]
+    multiplier: 1.30
+
+  rapid_vehicle_incursion:
+    signals: ["sudden_acceleration", "unauthorized_vehicle", "restricted_zone"]
+    multiplier: 1.35
+
+  blacklisted_vehicle_incursion:
+    signals: ["blacklisted_plate", "restricted_zone"]
+    multiplier: 1.25
+
+# False-Positive Dampeners (Mitigating Context)
+dampeners:
+  whitelisted_patrol: -50        # Authorized guard / patrol track
+  safe_zone_daytime_transit: -15
+  degraded_camera_quality: -10   # Reduce overconfidence on blurry streams
+
+# Severity Classification Thresholds (0-100)
 thresholds:
-  low: 25
-  medium: 50
-  high: 70
-  critical: 85
+  low: 0        # 0 - 39: Normal monitoring, no audible alert
+  medium: 40    # 40 - 69: Tactical attention, highlight on UI
+  high: 70      # 70 - 84: Warning alert, priority live stream
+  critical: 85  # 85 - 100: Emergency breach alert, lock 15s evidence clip
 
-loitering:
-  min_dwell_seconds: 20
-  radius_pixels: 50
-
-time_to_fence:
-  critical_seconds: 15
-  warning_seconds: 30
+# Temporal Parameters
+parameters:
+  loitering_dwell_seconds: 20
+  loitering_radius_pixels: 50
+  ttf_critical_seconds: 15
+  ttf_warning_seconds: 30
+  alert_debounce_seconds: 5      # Prevent duplicate alert spam
+  alert_cooldown_seconds: 10     # Time before score can smoothly decay
