@@ -53,6 +53,8 @@ models/*
 *.engine
 *.weights
 *.tflite
+.insightface/
+.EasyOCR/
 
 # Data files and media (keep .gitkeep)
 data/videos/*
