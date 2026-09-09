@@ -11,6 +11,7 @@ from .similarity import (
 )
 from .quality import ReIDQualityGate, QualityCheckResult
 from .association import CrossCameraAssociator
+from .reid_associator import ReIDGallery
 
 __all__ = [
     "TrackObservation",
@@ -25,4 +26,5 @@ __all__ = [
     "ReIDQualityGate",
     "QualityCheckResult",
     "CrossCameraAssociator",
+    "ReIDGallery",
 ]

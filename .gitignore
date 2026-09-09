@@ -53,6 +53,8 @@ models/*
 *.engine
 *.weights
 *.tflite
+.insightface/
+.EasyOCR/
 
 # Data files and media (keep .gitkeep)
 data/videos/*
@@ -91,3 +93,5 @@ data/outbox/
 # OS generated
 .DS_Store
 Thumbs.db
+
+runs/

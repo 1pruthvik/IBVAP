@@ -1,9 +1,16 @@
 """Pytest fixtures and test configuration for IBVAP."""
 import os
+import sys
+from pathlib import Path
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+
+# Add project root to sys.path so 'apps' and other top-level modules can be imported
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from apps.backend.models import Base
 from apps.backend.database.session import get_db
