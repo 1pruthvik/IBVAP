@@ -29,12 +29,15 @@ class FaceQualityDetector:
         person_crop: Optional[np.ndarray],
     ) -> FaceDetectionResult:
         """Detect face inside upper third of person crop and evaluate quality."""
-        if person_crop is None or person_crop.size == 0 or self.cascade is None:
+        if person_crop is None or person_crop.size == 0:
             return FaceDetectionResult()
 
         h, w = person_crop.shape[:2]
         if h < 48 or w < 24:
             return FaceDetectionResult(explanation="Person crop too small for face analysis")
+
+        if self.cascade is None:
+            return FaceDetectionResult()
 
         # Focus search on upper 45% of person crop (head region)
         head_region = person_crop[: int(h * 0.45), :]

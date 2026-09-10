@@ -67,7 +67,12 @@ def test_scheduled_15s_evidence_clip():
     for i in range(101):
         buf.add_frame(frame, timestamp=t0 + (i * 0.1))
 
-    time.sleep(0.3)
+    # Wait for async worker thread to complete video rendering
+    for _ in range(30):
+        if len(clip_saved) > 0:
+            break
+        time.sleep(0.1)
+
     assert len(clip_saved) == 1
     assert os.path.exists(clip_saved[0])
 
