@@ -1,9 +1,17 @@
 """MinIO object storage backend with seamless local fallback."""
 import io
 import hashlib
-from typing import Tuple, Optional, AsyncIterator
-from minio import Minio
-from minio.error import S3Error
+from typing import Tuple, Optional, AsyncIterator, Any
+
+try:
+    from minio import Minio
+    from minio.error import S3Error
+    HAS_MINIO = True
+except ImportError:
+    HAS_MINIO = False
+    Minio = None
+    S3Error = None
+
 from apps.backend.services.storage.base import ObjectStorage
 from apps.backend.services.storage.local_backend import LocalStorage
 from apps.backend.core.config import settings
@@ -23,9 +31,11 @@ class MinIOStorage(ObjectStorage):
         self.bucket = settings.MINIO_BUCKET
         self.secure = settings.MINIO_SECURE
         self.local_fallback = LocalStorage()
-        self._client: Optional[Minio] = None
+        self._client: Optional[Any] = None
 
-    def _get_client(self) -> Minio:
+    def _get_client(self):
+        if not HAS_MINIO:
+            return None
         if self._client is None:
             self._client = Minio(
                 endpoint=self.endpoint,
@@ -50,8 +60,13 @@ class MinIOStorage(ObjectStorage):
         sha256_hash = hashlib.sha256(data).hexdigest()
         bytes_size = len(data)
 
+        if not HAS_MINIO:
+            return await self.local_fallback.put_object(object_name, data, content_type)
+
         try:
             client = self._get_client()
+            if client is None:
+                return await self.local_fallback.put_object(object_name, data, content_type)
             data_stream = io.BytesIO(data)
             client.put_object(
                 bucket_name=self.bucket,
@@ -70,8 +85,12 @@ class MinIOStorage(ObjectStorage):
             return await self.local_fallback.put_object(object_name, data, content_type)
 
     async def get_object(self, object_name: str) -> bytes:
+        if not HAS_MINIO:
+            return await self.local_fallback.get_object(object_name)
         try:
             client = self._get_client()
+            if client is None:
+                return await self.local_fallback.get_object(object_name)
             response = client.get_object(self.bucket, object_name)
             try:
                 return response.read()
@@ -90,8 +109,12 @@ class MinIOStorage(ObjectStorage):
         end_byte: Optional[int] = None,
         chunk_size: int = 64 * 1024
     ) -> Tuple[AsyncIterator[bytes], int, int, str]:
+        if not HAS_MINIO:
+            return await self.local_fallback.get_object_stream(object_name, start_byte, end_byte, chunk_size)
         try:
             client = self._get_client()
+            if client is None:
+                return await self.local_fallback.get_object_stream(object_name, start_byte, end_byte, chunk_size)
             stat = client.stat_object(self.bucket, object_name)
             total_size = stat.size
             content_type = stat.content_type or "application/octet-stream"
@@ -120,8 +143,12 @@ class MinIOStorage(ObjectStorage):
             return await self.local_fallback.get_object_stream(object_name, start_byte, end_byte, chunk_size)
 
     async def check_health(self) -> str:
+        if not HAS_MINIO:
+            return await self.local_fallback.check_health()
         try:
             client = self._get_client()
+            if client is None:
+                return await self.local_fallback.check_health()
             client.bucket_exists(self.bucket)
             return "ok"
         except Exception as e:

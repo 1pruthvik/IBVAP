@@ -2,8 +2,15 @@
 import os
 import hashlib
 import mimetypes
+import asyncio
 from typing import Tuple, Optional, AsyncIterator
-import aiofiles
+
+try:
+    import aiofiles
+    HAS_AIOFILES = True
+except ImportError:
+    HAS_AIOFILES = False
+
 from apps.backend.services.storage.base import ObjectStorage
 from apps.backend.core.config import settings
 from apps.backend.core.exceptions import StorageException, NotFoundException
@@ -40,8 +47,14 @@ class LocalStorage(ObjectStorage):
         sha256_hash = hashlib.sha256(data).hexdigest()
         bytes_size = len(data)
 
-        async with aiofiles.open(file_path, "wb") as f:
-            await f.write(data)
+        if HAS_AIOFILES:
+            async with aiofiles.open(file_path, "wb") as f:
+                await f.write(data)
+        else:
+            def _sync_write():
+                with open(file_path, "wb") as f:
+                    f.write(data)
+            await asyncio.to_thread(_sync_write)
 
         logger.info("stored_local_evidence", path=file_path, size_bytes=bytes_size, sha256=sha256_hash)
         return file_path, bytes_size, sha256_hash
@@ -50,8 +63,14 @@ class LocalStorage(ObjectStorage):
         file_path = self._resolve_path(object_name)
         if not os.path.exists(file_path):
             raise NotFoundException(f"Evidence file {object_name} not found on local disk.")
-        async with aiofiles.open(file_path, "rb") as f:
-            return await f.read()
+        if HAS_AIOFILES:
+            async with aiofiles.open(file_path, "rb") as f:
+                return await f.read()
+        else:
+            def _sync_read():
+                with open(file_path, "rb") as f:
+                    return f.read()
+            return await asyncio.to_thread(_sync_read)
 
     async def get_object_stream(
         self,
@@ -75,16 +94,28 @@ class LocalStorage(ObjectStorage):
         content_length = (end - start) + 1 if total_size > 0 else 0
 
         async def stream_generator():
-            async with aiofiles.open(file_path, "rb") as f:
-                await f.seek(start)
-                bytes_left = content_length
-                while bytes_left > 0:
-                    read_len = min(chunk_size, bytes_left)
-                    chunk = await f.read(read_len)
-                    if not chunk:
-                        break
-                    bytes_left -= len(chunk)
-                    yield chunk
+            if HAS_AIOFILES:
+                async with aiofiles.open(file_path, "rb") as f:
+                    await f.seek(start)
+                    bytes_left = content_length
+                    while bytes_left > 0:
+                        read_len = min(chunk_size, bytes_left)
+                        chunk = await f.read(read_len)
+                        if not chunk:
+                            break
+                        bytes_left -= len(chunk)
+                        yield chunk
+            else:
+                with open(file_path, "rb") as f:
+                    f.seek(start)
+                    bytes_left = content_length
+                    while bytes_left > 0:
+                        read_len = min(chunk_size, bytes_left)
+                        chunk = f.read(read_len)
+                        if not chunk:
+                            break
+                        bytes_left -= len(chunk)
+                        yield chunk
 
         return stream_generator(), total_size, content_length, content_type
 

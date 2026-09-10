@@ -66,27 +66,35 @@ class VideoStreamReader:
         logger.info(f"[{self.camera_id}] Video ingestion worker stopped.")
 
     def _connect(self) -> bool:
-        """Attempt to open video stream."""
+        """Attempt to open video stream (RTSP, HTTP, webcam device, or video file)."""
         self._release_capture()
         if not self.source or self.source == "synthetic":
             self.is_connected = False
             return False
 
-        # Fast fail if local file does not exist
-        if not self.source.startswith(("rtsp://", "http://", "https://", "rtsps://")):
+        # Check if source is a numeric camera index (e.g. webcam 0, 1)
+        is_device_index = isinstance(self.source, int) or (isinstance(self.source, str) and self.source.isdigit())
+
+        # Fast fail if local file path does not exist
+        if not is_device_index and not self.source.startswith(("rtsp://", "http://", "https://", "rtsps://")):
             if not os.path.exists(self.source):
                 self.is_connected = False
+                logger.warning(f"[{self.camera_id}] Video source path not found: {self.source}")
                 return False
 
         try:
-            self.cap = cv2.VideoCapture(self.source)
+            if is_device_index:
+                self.cap = cv2.VideoCapture(int(self.source))
+            else:
+                self.cap = cv2.VideoCapture(self.source)
+
             if self.cap and self.cap.isOpened():
                 self.is_connected = True
                 logger.info(f"[{self.camera_id}] Successfully opened stream: {self.source}")
                 return True
         except Exception as e:
             logger.error(f"[{self.camera_id}] Connection error on {self.source}: {e}")
-        
+
         self.is_connected = False
         return False
 
@@ -135,7 +143,7 @@ class VideoStreamReader:
                         self._enqueue_frame(frame, time.time())
                         time.sleep(1.0 / self.synthetic_fps)
                         continue
-                    
+
                     time.sleep(current_delay)
                     current_delay = min(current_delay * 1.5, self.max_reconnect_delay_sec)
                     continue
@@ -144,9 +152,15 @@ class VideoStreamReader:
 
             ret, frame = self.cap.read()
             if not ret or frame is None:
-                logger.warning(f"[{self.camera_id}] Stream disconnected or reached EOF.")
-                self._release_capture()
-                continue
+                # If local file, loop back to start for continuous demonstration
+                if not isinstance(self.source, int) and not (isinstance(self.source, str) and self.source.isdigit()) and not self.source.startswith(("rtsp://", "http://", "https://", "rtsps://")) and os.path.exists(self.source):
+                    self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ret, frame = self.cap.read()
+                
+                if not ret or frame is None:
+                    logger.warning(f"[{self.camera_id}] Stream disconnected or reached EOF.")
+                    self._release_capture()
+                    continue
 
             now = time.time()
             self._enqueue_frame(frame, now)

@@ -69,6 +69,8 @@ class CameraService:
                 "location": cam.location,
                 "latitude": cam.latitude,
                 "longitude": cam.longitude,
+                "source": cam.source,
+                "fps": cam.fps,
                 "source_type": cam.source_type,
                 "status": cam.status,
                 "enabled": cam.enabled,
@@ -79,6 +81,32 @@ class CameraService:
             result.append(CameraResponse(**cam_dict))
 
         return result
+
+    def sync_yaml(self, cameras: List[Camera]):
+        """Persist registered cameras to configs/cameras.yaml."""
+        try:
+            config_path = "configs/cameras.yaml"
+            os.makedirs(os.path.dirname(config_path), exist_ok=True)
+            data = {
+                "cameras": [
+                    {
+                        "camera_id": c.camera_id,
+                        "name": c.name,
+                        "location": c.location or "",
+                        "source": c.source or "0",
+                        "source_type": c.source_type or "rtsp",
+                        "fps": float(c.fps or 25.0),
+                        "enabled": bool(c.enabled),
+                        "latitude": float(c.latitude or 31.1048),
+                        "longitude": float(c.longitude or 77.1734),
+                    }
+                    for c in cameras
+                ]
+            }
+            with open(config_path, "w") as f:
+                yaml.dump(data, f, default_flow_style=False)
+        except Exception as e:
+            logger.warning(f"Failed to sync configs/cameras.yaml: {e}")
 
     async def get_camera_by_id(self, db: AsyncSession, camera_id: str) -> CameraDetailResponse:
         stmt = select(Camera).where(Camera.camera_id == camera_id)
@@ -94,6 +122,8 @@ class CameraService:
             location=cam.location,
             latitude=cam.latitude,
             longitude=cam.longitude,
+            source=cam.source,
+            fps=cam.fps,
             source_type=cam.source_type,
             status=cam.status,
             enabled=cam.enabled,
@@ -117,8 +147,10 @@ class CameraService:
             location=cam_in.location,
             latitude=cam_in.latitude,
             longitude=cam_in.longitude,
-            source_type=cam_in.source_type.value,
-            status=cam_in.status.value,
+            source=cam_in.source,
+            fps=cam_in.fps or 25.0,
+            source_type=cam_in.source_type.value if hasattr(cam_in.source_type, 'value') else str(cam_in.source_type),
+            status=cam_in.status.value if hasattr(cam_in.status, 'value') else str(cam_in.status),
             enabled=cam_in.enabled,
             created_at=now,
             updated_at=now,
@@ -126,6 +158,10 @@ class CameraService:
         db.add(cam)
         await db.commit()
         await db.refresh(cam)
+
+        all_res = await db.execute(select(Camera))
+        self.sync_yaml(all_res.scalars().all())
+
         logger.info("created_camera", camera_id=cam.camera_id)
         return CameraResponse.model_validate(cam)
 
@@ -139,9 +175,9 @@ class CameraService:
         old_status = cam.status
         update_data = cam_up.model_dump(exclude_unset=True)
         if "source_type" in update_data and update_data["source_type"]:
-            update_data["source_type"] = update_data["source_type"].value
+            update_data["source_type"] = update_data["source_type"].value if hasattr(update_data["source_type"], 'value') else str(update_data["source_type"])
         if "status" in update_data and update_data["status"]:
-            update_data["status"] = update_data["status"].value
+            update_data["status"] = update_data["status"].value if hasattr(update_data["status"], 'value') else str(update_data["status"])
 
         for key, val in update_data.items():
             setattr(cam, key, val)
@@ -149,6 +185,9 @@ class CameraService:
         cam.updated_at = datetime.now(timezone.utc)
         await db.commit()
         await db.refresh(cam)
+
+        all_res = await db.execute(select(Camera))
+        self.sync_yaml(all_res.scalars().all())
 
         if cam.status != old_status:
             await broadcaster.broadcast("camera.status_changed", {
@@ -159,6 +198,21 @@ class CameraService:
 
         logger.info("updated_camera", camera_id=cam.camera_id)
         return CameraResponse.model_validate(cam)
+
+    async def delete_camera(self, db: AsyncSession, camera_id: str) -> bool:
+        stmt = select(Camera).where(Camera.camera_id == camera_id)
+        res = await db.execute(stmt)
+        cam = res.scalar_one_or_none()
+        if not cam:
+            raise NotFoundException(f"Camera {camera_id} not found.")
+
+        await db.delete(cam)
+        await db.commit()
+
+        all_res = await db.execute(select(Camera))
+        self.sync_yaml(all_res.scalars().all())
+        logger.info("deleted_camera", camera_id=camera_id)
+        return True
 
     async def record_health(
         self,

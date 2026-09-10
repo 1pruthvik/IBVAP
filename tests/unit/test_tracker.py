@@ -12,7 +12,7 @@ def test_tracker_initialization():
     """Verify tracker can be created with default and customized parameters."""
     tracker = ByteTrackTracker()
     assert tracker is not None
-    assert tracker.tracker is not None
+    assert (tracker.tracker is not None or tracker.fallback_tracker is not None)
 
     # Verify alias works
     alias_tracker = ByteTracker(track_high_thresh=0.3, track_buffer=45)

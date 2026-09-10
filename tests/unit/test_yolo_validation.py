@@ -13,7 +13,8 @@ def loaded_detector():
     """Fixture providing initialized and loaded ObjectDetector instance."""
     detector = ObjectDetector(model_path="yolo11n.pt", conf_threshold=0.5)
     detector.load_model()
-    assert detector.model is not None, "Failed to load model for validation"
+    if detector.model is None:
+        pytest.skip("Ultralytics or YOLO model weights not loaded on this host")
     return detector
 
 

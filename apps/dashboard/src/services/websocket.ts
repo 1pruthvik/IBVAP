@@ -23,8 +23,29 @@ class WebSocketClient {
 
       this.ws.onmessage = (messageEvent) => {
         try {
-          const data: ThreatEvent = JSON.parse(messageEvent.data);
-          this.handlers.forEach((handler) => handler(data));
+          if (!messageEvent.data) return;
+          const raw = JSON.parse(messageEvent.data);
+
+          // Ignore background heartbeat pings
+          if (raw.type === 'heartbeat' || raw.type === 'pong') {
+            return;
+          }
+
+          // Handle initial snapshot or wrapped payloads
+          if (raw.type === 'snapshot' && Array.isArray(raw.data)) {
+            if (raw.data.length > 0) {
+              const first = raw.data[0];
+              if (first && first.camera_id) {
+                this.handlers.forEach((handler) => handler(first));
+              }
+            }
+            return;
+          }
+
+          const event: ThreatEvent = raw.data && typeof raw.data === 'object' ? raw.data : raw;
+          if (event && (event.camera_id || event.event_id || event.track_id)) {
+            this.handlers.forEach((handler) => handler(event));
+          }
         } catch (e) {
           console.error('[IBVAP WS] Error parsing message:', e);
         }

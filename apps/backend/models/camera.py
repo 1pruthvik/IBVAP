@@ -18,6 +18,8 @@ class Camera(Base):
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     geom = Column(String(100), nullable=True)  # WKT/GeoJSON point representation (SRID 4326)
+    source = Column(String(500), nullable=True)  # RTSP URL, webcam index, or video path
+    fps = Column(Float, default=25.0, nullable=True)
     source_type = Column(String(20), default="rtsp", nullable=False)
     status = Column(String(20), default="online", nullable=False)
     enabled = Column(Boolean, default=True, nullable=False)

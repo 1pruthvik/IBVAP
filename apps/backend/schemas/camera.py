@@ -8,6 +8,8 @@ from apps.backend.schemas.common import CameraStatus, SourceType
 class CameraBase(BaseModel):
     name: str = Field(..., max_length=100, examples=["North Perimeter Gate"])
     location: Optional[str] = Field(None, max_length=100, examples=["Sector 1A"])
+    source: Optional[str] = Field(None, max_length=500, examples=["rtsp://admin:pass@192.168.1.100:554/live"])
+    fps: Optional[float] = Field(default=25.0, ge=1.0, le=120.0)
     latitude: Optional[float] = Field(None, ge=-90.0, le=90.0, examples=[31.1048])
     longitude: Optional[float] = Field(None, ge=-180.0, le=180.0, examples=[77.1734])
     source_type: SourceType = Field(default=SourceType.rtsp)
@@ -22,6 +24,8 @@ class CameraCreate(CameraBase):
 class CameraUpdate(BaseModel):
     name: Optional[str] = Field(None, max_length=100)
     location: Optional[str] = Field(None, max_length=100)
+    source: Optional[str] = Field(None, max_length=500)
+    fps: Optional[float] = Field(None, ge=1.0, le=120.0)
     latitude: Optional[float] = Field(None, ge=-90.0, le=90.0)
     longitude: Optional[float] = Field(None, ge=-180.0, le=180.0)
     source_type: Optional[SourceType] = None

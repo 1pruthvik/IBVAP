@@ -47,6 +47,25 @@ class CameraManager:
             cams.append(cfg)
         return cams
 
+    def add_camera(self, camera_id: str, name: str, source: str, fps: int = 25, enabled: bool = True):
+        """Dynamically add or override a camera stream source."""
+        cfg = CameraConfig(camera_id=camera_id, name=name, source=source, enabled=enabled, fps=fps)
+        self.configs[camera_id] = cfg
+        if camera_id in self.readers:
+            self.readers[camera_id].stop()
+        if enabled:
+            reader = VideoStreamReader(
+                camera_id=camera_id,
+                source=source,
+                use_synthetic_fallback=self.use_synthetic_fallback,
+                synthetic_fps=fps
+            )
+            analyzer = VideoQualityAnalyzer(camera_id=camera_id)
+            self.readers[camera_id] = reader
+            self.analyzers[camera_id] = analyzer
+            reader.start()
+            logger.info(f"Dynamically registered camera {camera_id} -> {source}")
+
     def start_all(self):
         """Initialize and start ingestion threads for all enabled cameras."""
         if not self.configs:

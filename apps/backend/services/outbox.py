@@ -3,13 +3,18 @@ import os
 import json
 import asyncio
 from typing import List, Dict, Any, Optional
-import aiofiles
 from sqlalchemy import select
 from apps.backend.core.config import settings
 from apps.backend.database.session import AsyncSessionLocal
 from apps.backend.models.event import ThreatEvent
 from apps.backend.services.metrics import metrics_collector
 from apps.backend.core.logging import get_logger
+
+try:
+    import aiofiles
+    HAS_AIOFILES = True
+except ImportError:
+    HAS_AIOFILES = False
 
 logger = get_logger(__name__)
 
@@ -24,11 +29,45 @@ class OutboxService:
         self._running = False
         self._lock = asyncio.Lock()
 
+    async def _append_line(self, line: str):
+        if HAS_AIOFILES:
+            async with aiofiles.open(self.outbox_file, "a", encoding="utf-8") as f:
+                await f.write(line + "\n")
+        else:
+            def _sync_append():
+                with open(self.outbox_file, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            await asyncio.to_thread(_sync_append)
+
+    async def _read_all_lines(self) -> List[str]:
+        if not os.path.exists(self.outbox_file):
+            return []
+        if HAS_AIOFILES:
+            async with aiofiles.open(self.outbox_file, "r", encoding="utf-8") as f:
+                return await f.readlines()
+        else:
+            def _sync_read():
+                with open(self.outbox_file, "r", encoding="utf-8") as f:
+                    return f.readlines()
+            return await asyncio.to_thread(_sync_read)
+
+    async def _write_all_lines(self, lines: List[str]):
+        if HAS_AIOFILES:
+            async with aiofiles.open(self.outbox_file, "w", encoding="utf-8") as f:
+                for line in lines:
+                    await f.write(line + "\n")
+        else:
+            def _sync_write():
+                with open(self.outbox_file, "w", encoding="utf-8") as f:
+                    for line in lines:
+                        f.write(line + "\n")
+            await asyncio.to_thread(_sync_write)
+
     async def enqueue_event(self, event_dict: Dict[str, Any]) -> None:
         """Atomically append an event to the persistent JSONL outbox."""
         async with self._lock:
-            async with aiofiles.open(self.outbox_file, "a", encoding="utf-8") as f:
-                await f.write(json.dumps(event_dict, default=str) + "\n")
+            line = json.dumps(event_dict, default=str)
+            await self._append_line(line)
             metrics_collector.outbox_size = await self.get_pending_count()
         logger.warn(
             "event_enqueued_to_outbox",
@@ -40,12 +79,8 @@ class OutboxService:
         if not os.path.exists(self.outbox_file):
             return 0
         try:
-            count = 0
-            async with aiofiles.open(self.outbox_file, "r", encoding="utf-8") as f:
-                async for line in f:
-                    if line.strip():
-                        count += 1
-            return count
+            lines = await self._read_all_lines()
+            return sum(1 for line in lines if line.strip())
         except Exception:
             return 0
 
@@ -58,9 +93,7 @@ class OutboxService:
             lines_to_keep = []
             persisted_count = 0
 
-            async with aiofiles.open(self.outbox_file, "r", encoding="utf-8") as f:
-                lines = await f.readlines()
-
+            lines = await self._read_all_lines()
             if not lines:
                 return 0
 
@@ -83,9 +116,7 @@ class OutboxService:
                     lines_to_keep.append(line_str)
 
             # Rewrite outbox with any remaining unpersisted items
-            async with aiofiles.open(self.outbox_file, "w", encoding="utf-8") as f:
-                for remaining in lines_to_keep:
-                    await f.write(remaining + "\n")
+            await self._write_all_lines(lines_to_keep)
 
             metrics_collector.outbox_size = len(lines_to_keep)
 

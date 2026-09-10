@@ -61,8 +61,6 @@ class ByteTrackTracker:
         fuse_score: bool = True,
     ):
         """Initialize ByteTrack tracker with specified association thresholds."""
-        if BYTETracker is None:
-            raise ImportError("Ultralytics is required for ByteTrackTracker. Please install ultralytics.")
         self.args = SimpleNamespace(
             track_high_thresh=track_high_thresh,
             track_low_thresh=track_low_thresh,
@@ -71,7 +69,12 @@ class ByteTrackTracker:
             match_thresh=match_thresh,
             fuse_score=fuse_score,
         )
-        self.tracker = BYTETracker(self.args)
+        if BYTETracker is not None:
+            self.tracker = BYTETracker(self.args)
+            self.fallback_tracker = None
+        else:
+            self.tracker = None
+            self.fallback_tracker = SimpleTrackState(iou_threshold=0.3, max_lost_frames=track_buffer)
 
         # Class string <-> integer ID mappings
         self._class_to_id: Dict[str, int] = {}
@@ -102,7 +105,10 @@ class ByteTrackTracker:
 
     def reset(self) -> None:
         """Reset internal tracker states and ID mappings."""
-        self.tracker.reset()
+        if self.tracker is not None:
+            self.tracker.reset()
+        if self.fallback_tracker is not None:
+            self.fallback_tracker.reset()
         self._track_id_map.clear()
         self._class_counters.clear()
         self._class_to_id.clear()
@@ -115,18 +121,12 @@ class ByteTrackTracker:
         camera_id: str = "CAM-01",
         timestamp: Optional[str] = None,
     ) -> List[TrackObject]:
-        """Update tracker with frame detections and return active TrackObject list.
-
-        Args:
-            detections: List of DetectionResult objects from ObjectDetector.
-            camera_id: Identifier for the source camera (e.g. CAM-01).
-            timestamp: ISO 8601 timestamp; defaults to current UTC time if not provided.
-
-        Returns:
-            List of TrackObject instances conforming to IBVAP Data Contract.
-        """
+        """Update tracker with frame detections and return active TrackObject list."""
         if timestamp is None:
             timestamp = datetime.now(timezone.utc).isoformat()
+
+        if self.fallback_tracker is not None:
+            return self.fallback_tracker.update(detections, camera_id=camera_id, timestamp_str=timestamp)
 
         if not detections:
             # Feed empty detection container to allow tracker state decay
