@@ -15,3 +15,11 @@ evidence:
   save_snapshots: true
   save_clips: true
   min_evidence_quality_score: 0.6
+  weights:
+    size: 0.20
+    sharpness: 0.25
+    occlusion: 0.15
+    visibility: 0.15
+    face_visible: 0.10
+    plate_visible: 0.05
+    angle: 0.10

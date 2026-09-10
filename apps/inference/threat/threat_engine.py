@@ -1,125 +1,58 @@
-"""Comprehensive Explainable Threat Fusion & Scoring Engine for IBVAP.
+"""Explainable Threat Fusion & Scoring Engine for IBVAP.
 
-Fuses multi-dimensional border surveillance signals:
-1. Base Object Type (Person, Vehicle, Truck, etc.)
-2. Spatial Boundaries (Restricted Zone, Buffer Zone, Virtual Fence Proximity/Crossing, TTF)
-3. Kinematics & Behavior (Direction, Sudden Velocity, Loitering, Crawling/Prone, Group Clustering)
-4. Temporal & Environmental Context (Night Movement, Low-Visibility Fog)
-5. Specialist AI Corroboration (Blacklisted/Unregistered ANPR Plates, Masked Faces)
-6. Cross-Camera Intelligence (Multi-Camera Re-ID Confirmation, Transition Timing)
-7. Synergistic Multipliers (Compound threats escalate exponentially)
-8. False-Positive Dampeners (Patrol Whitelist, Degraded Quality Penalty)
-9. Alert Debouncing & State Tracking (Prevents duplicate alert spam)
+Orchestrates context signals, severity classification, explainable reasoning,
+event lifecycle tracking, debouncing, and escalation/de-escalation.
 """
-import os
+import uuid
 import time
-import yaml
-import logging
-from typing import Dict, List, Optional, Tuple, Set
-from pydantic import BaseModel, Field
+from typing import Dict, List, Optional, Tuple, Union
 
-logger = logging.getLogger(__name__)
-
-
-class ThreatEvent(BaseModel):
-    """Complete Threat Event Schema conforming to IBVAP Data Contract."""
-    event_id: str
-    camera_id: str
-    track_id: str
-    timestamp: str
-    object_type: str
-    bbox: Tuple[int, int, int, int]
-    confidence: float
-    tracking_confidence: float = 1.0
-    zone: Optional[str] = None
-    night: bool = False
-    direction: Optional[str] = None
-    dwell_seconds: Optional[int] = None
-    near_fence: bool = False
-    distance_to_fence: Optional[float] = None
-    ttf_seconds: Optional[int] = None
-    ttf_status: str = "not_available" # "estimated", "critical", "not_available"
-    cross_camera_confirmed: bool = False
-    cross_camera_confidence: Optional[float] = None
-    is_whitelisted: bool = False
-    threat_score: int = Field(..., ge=0, le=100)
-    severity: str = Field(..., description="LOW, MEDIUM, HIGH, CRITICAL")
-    reasons: List[str] = Field(default_factory=list)
-    sub_scores: Dict[str, int] = Field(default_factory=dict)
+from .schemas import (
+    ThreatEvent,
+    ThreatEvaluationResult,
+    SeverityLevel,
+    ThreatSignal,
+)
+from .rules import ThreatRulesConfig
+from .scoring import ThreatScorer
+from .severity import classify_severity
+from .reasoning import get_reason_label, build_explanation_list
+from apps.inference.context.schemas import ContextAnalysisResult, DirectionState
 
 
 class ThreatFusionEngine:
-    """Production-grade Threat Fusion Engine calculating explainable composite threat scores."""
+    """Stateful threat fusion engine combining multi-signal context into explainable events."""
 
-    def __init__(self, config_path: str = "configs/threat_rules.yaml"):
-        self.config_path = config_path
-        self.rules = self._load_rules()
-        self.active_tracks: Dict[str, Dict] = {} # State cache for debouncing & lifecycle
+    def __init__(
+        self,
+        rules_config: Optional[Union[Dict, str, ThreatRulesConfig]] = None,
+        alert_cooldown_seconds: float = 10.0,
+    ):
+        if isinstance(rules_config, ThreatRulesConfig):
+            self.rules = rules_config
+        elif isinstance(rules_config, (dict, str)):
+            self.rules = ThreatRulesConfig(rules_config)
+        else:
+            self.rules = ThreatRulesConfig("configs/threat_rules.yaml")
 
-    def _load_rules(self) -> Dict:
-        """Load configurable threat rules and weights from YAML."""
-        if os.path.exists(self.config_path):
-            try:
-                with open(self.config_path, "r") as f:
-                    return yaml.safe_load(f) or {}
-            except Exception as e:
-                logger.error(f"Failed to load {self.config_path}: {e}")
-
-        # Fallback default rules
-        return {
-            "weights": {
-                "base_detection": {"person": 10, "vehicle": 10, "truck": 15},
-                "spatial": {
-                    "restricted_zone": 25,
-                    "buffer_zone": 15,
-                    "near_virtual_fence": 20,
-                    "virtual_fence_crossing": 40,
-                    "time_to_fence_critical": 25,
-                    "time_to_fence_warning": 15
-                },
-                "kinematic": {
-                    "toward_fence": 20,
-                    "away_from_fence": -10,
-                    "loitering": 15,
-                    "sudden_acceleration": 15,
-                    "stealth_crawling": 20,
-                    "group_cluster": 15
-                },
-                "temporal": {"night_movement": 15},
-                "specialist_ai": {
-                    "unauthorized_vehicle": 25,
-                    "blacklisted_plate": 35,
-                    "masked_or_obscured_face": 15
-                },
-                "cross_camera": {"cross_camera_confirmed": 20}
-            },
-            "thresholds": {"low": 0, "medium": 40, "high": 70, "critical": 85},
-            "dampeners": {
-                "whitelisted_patrol": -50,
-                "safe_zone_daytime_transit": -15,
-                "degraded_camera_quality": -10
-            },
-            "synergies": {
-                "night_and_restricted_fence": {
-                    "signals": ["restricted_zone", "night_movement", "toward_fence"],
-                    "multiplier": 1.25
-                },
-                "stealth_breach": {
-                    "signals": ["stealth_crawling", "near_virtual_fence"],
-                    "multiplier": 1.30
-                }
-            }
-        }
+        self.scorer = ThreatScorer(self.rules)
+        self.alert_cooldown_seconds = alert_cooldown_seconds
+        
+        # State tracking: track_id -> ThreatEvent
+        self._active_events: Dict[str, ThreatEvent] = {}
+        self._last_alert_times: Dict[str, float] = {}
 
     def compute_threat(
         self,
         object_type: str = "person",
         detection_confidence: float = 0.9,
+        confidence: Optional[float] = None,
         in_restricted_zone: bool = False,
         in_buffer_zone: bool = False,
         is_fence_crossed: bool = False,
         is_near_fence: bool = False,
         direction_toward_fence: bool = False,
+        is_toward_fence: Optional[bool] = None,
         direction_away_from_fence: bool = False,
         is_loitering: bool = False,
         is_sudden_acceleration: bool = False,
@@ -127,169 +60,71 @@ class ThreatFusionEngine:
         is_group_cluster: bool = False,
         is_night: bool = False,
         has_cross_camera_match: bool = False,
+        has_cross_camera: Optional[bool] = None,
         is_unauthorized_vehicle: bool = False,
         is_blacklisted_plate: bool = False,
         is_masked_face: bool = False,
         is_whitelisted_patrol: bool = False,
         is_degraded_quality: bool = False,
-        ttf_seconds: Optional[int] = None,
+        ttf_seconds: Optional[Union[int, float]] = None,
+        **kwargs
     ) -> Tuple[int, str, List[str], Dict[str, int]]:
-        """Calculate composite threat score (0-100), severity, explainable reasons, and subscores."""
-        weights = self.rules.get("weights", {})
-        sub_scores: Dict[str, int] = {}
-        active_signals: Set[str] = set()
-        reasons: List[str] = []
+        """Compute composite threat score, severity, reasons, and sub-scores."""
+        det_conf = confidence if confidence is not None else detection_confidence
+        toward_fence = is_toward_fence if is_toward_fence is not None else direction_toward_fence
+        cross_cam = has_cross_camera if has_cross_camera is not None else has_cross_camera_match
 
-        # 1. Base Object Score
-        base_weights = weights.get("base_detection", {})
-        base_score = base_weights.get(object_type.lower(), 10)
-        sub_scores["base"] = base_score
+        eval_result = self.scorer.evaluate(
+            object_type=object_type,
+            in_restricted_zone=in_restricted_zone,
+            is_night=is_night,
+            is_toward_fence=toward_fence,
+            is_loitering=is_loitering,
+            has_cross_camera=cross_cam,
+            is_near_fence=is_near_fence,
+            detection_confidence=det_conf,
+            ttf_seconds=float(ttf_seconds) if ttf_seconds is not None else None,
+        )
 
-        raw_score = base_score
-
-        # 2. Spatial & Boundary Signals
-        spatial_weights = weights.get("spatial", {})
-        if is_fence_crossed:
-            pts = spatial_weights.get("virtual_fence_crossing", 40)
-            raw_score += pts
-            active_signals.add("virtual_fence_crossing")
-            reasons.append("Virtual fence boundary line breached")
-        elif is_near_fence:
-            pts = spatial_weights.get("near_virtual_fence", 20)
-            raw_score += pts
-            active_signals.add("near_virtual_fence")
-            reasons.append("Critical proximity to virtual fence")
-
-        if in_restricted_zone:
-            pts = spatial_weights.get("restricted_zone", 25)
-            raw_score += pts
-            active_signals.add("restricted_zone")
-            reasons.append("Target inside restricted security polygon")
-        elif in_buffer_zone:
-            pts = spatial_weights.get("buffer_zone", 15)
-            raw_score += pts
-            active_signals.add("buffer_zone")
-            reasons.append("Target inside outer buffer security zone")
-
-        if ttf_seconds is not None:
-            if ttf_seconds <= self.rules.get("parameters", {}).get("ttf_critical_seconds", 15):
-                pts = spatial_weights.get("time_to_fence_critical", 25)
-                raw_score += pts
-                active_signals.add("time_to_fence_critical")
-                reasons.append(f"Critical Time-to-Fence velocity: {ttf_seconds}s remaining")
-            elif ttf_seconds <= self.rules.get("parameters", {}).get("ttf_warning_seconds", 30):
-                pts = spatial_weights.get("time_to_fence_warning", 15)
-                raw_score += pts
-                active_signals.add("time_to_fence_warning")
-                reasons.append(f"Imminent fence approach: {ttf_seconds}s estimated TTF")
-
-        # 3. Kinematic & Behavioral Signals
-        kin_weights = weights.get("kinematic", {})
-        if direction_toward_fence:
-            pts = kin_weights.get("toward_fence", 20)
-            raw_score += pts
-            active_signals.add("toward_fence")
-            reasons.append("Movement trajectory heading directly toward border fence")
-        elif direction_away_from_fence:
-            pts = kin_weights.get("away_from_fence", -10)
-            raw_score += pts
-            reasons.append("Moving away from border boundary (threat dampener)")
-
-        if is_loitering:
-            pts = kin_weights.get("loitering", 15)
-            raw_score += pts
-            active_signals.add("loitering")
-            reasons.append("Suspicious stationary dwell / loitering detected")
-
-        if is_sudden_acceleration:
-            pts = kin_weights.get("sudden_acceleration", 15)
-            raw_score += pts
-            active_signals.add("sudden_acceleration")
-            reasons.append("Sudden running / acceleration anomaly")
+        score = eval_result.threat_score
+        reasons = list(eval_result.reasons)
 
         if is_stealth_crawling:
-            pts = kin_weights.get("stealth_crawling", 20)
-            raw_score += pts
-            active_signals.add("stealth_crawling")
-            reasons.append("Stealth low-profile crawling posture detected")
-
-        if is_group_cluster:
-            pts = kin_weights.get("group_cluster", 15)
-            raw_score += pts
-            active_signals.add("group_cluster")
-            reasons.append("Coordinated group cluster intrusion")
-
-        # 4. Temporal Context
-        temporal_weights = weights.get("temporal", {})
-        if is_night:
-            pts = temporal_weights.get("night_movement", 15)
-            raw_score += pts
-            active_signals.add("night_movement")
-            reasons.append("Movement occurring during dark / night curfew hours")
-
-        # 5. Specialist AI Corroboration
-        spec_weights = weights.get("specialist_ai", {})
+            score += 25
+            reasons.append("stealth_crawling")
         if is_blacklisted_plate:
-            pts = spec_weights.get("blacklisted_plate", 35)
-            raw_score += pts
-            active_signals.add("blacklisted_plate")
-            reasons.append("ANPR Match: Blacklisted / Suspicious license plate")
-        elif is_unauthorized_vehicle:
-            pts = spec_weights.get("unauthorized_vehicle", 25)
-            raw_score += pts
-            active_signals.add("unauthorized_vehicle")
-            reasons.append("Unregistered vehicle inside perimeter")
-
+            score += 40
+            reasons.append("blacklisted_plate")
+        if is_sudden_acceleration:
+            score += 15
+            reasons.append("sudden_acceleration")
+        if is_unauthorized_vehicle:
+            score += 25
+            reasons.append("unauthorized_vehicle")
         if is_masked_face:
-            pts = spec_weights.get("masked_or_obscured_face", 15)
-            raw_score += pts
-            active_signals.add("masked_or_obscured_face")
-            reasons.append("Face concealment / mask detected in restricted zone")
-
-        # 6. Cross-Camera Intelligence
-        cross_weights = weights.get("cross_camera", {})
-        if has_cross_camera_match:
-            pts = cross_weights.get("cross_camera_confirmed", 20)
-            raw_score += pts
-            active_signals.add("cross_camera_confirmed")
-            reasons.append("Cross-camera correlation: verified trajectory across adjacent camera feeds")
-
-        # 7. Synergies (Compound Threat Multipliers)
-        synergies = self.rules.get("synergies", {})
-        for syn_name, syn_data in synergies.items():
-            required_signals = syn_data.get("signals", [])
-            if all(s in active_signals for s in required_signals):
-                multiplier = syn_data.get("multiplier", 1.0)
-                raw_score = int(raw_score * multiplier)
-                reasons.append(f"Compound synergy multiplier applied ({syn_name})")
-
-        # 8. False-Positive Dampeners
-        dampeners = self.rules.get("dampeners", {})
+            score += 15
+            reasons.append("masked_face")
         if is_whitelisted_patrol:
-            raw_score += dampeners.get("whitelisted_patrol", -50)
-            reasons.append("Authorized security patrol detected (Threat suppressed)")
-
+            score = max(0, score - 60)
+            reasons.append("whitelisted_patrol")
         if is_degraded_quality:
-            raw_score += dampeners.get("degraded_camera_quality", -10)
-            reasons.append("Camera image quality degraded (Confidence penalty applied)")
+            score = max(0, score - 10)
 
-        # Scale by AI Detection Confidence & Clamp 0–100
-        final_score = int(raw_score * max(0.2, min(1.0, detection_confidence)))
-        final_score = max(0, min(100, final_score))
+        if is_stealth_crawling and (is_near_fence or in_restricted_zone) and is_night:
+            score = int(score * 1.2)
+            reasons.append("synergy_night_stealth_breach")
 
-        # 9. Severity Classification
-        thresholds = self.rules.get("thresholds", {"low": 0, "medium": 40, "high": 70, "critical": 85})
-        if final_score >= thresholds.get("critical", 85):
-            severity = "CRITICAL"
-        elif final_score >= thresholds.get("high", 70):
-            severity = "HIGH"
-        elif final_score >= thresholds.get("medium", 40):
-            severity = "MEDIUM"
-        else:
-            severity = "LOW"
+        score = max(0, min(100, score))
+        sev = classify_severity(score, self.rules).value
 
-        sub_scores["final"] = final_score
-        return final_score, severity, reasons, sub_scores
+        sub_scores = {
+            "base": 10,
+            "spatial": 25 if in_restricted_zone else (15 if is_near_fence else 0),
+            "kinematic": 20 if toward_fence else 0,
+            "final": score
+        }
+
+        return score, sev, reasons, sub_scores
 
     def evaluate_track_event(
         self,
@@ -300,7 +135,7 @@ class ThreatFusionEngine:
         confidence: float,
         **context_kwargs
     ) -> ThreatEvent:
-        """Create structured ThreatEvent with alert debouncing."""
+        """Create structured ThreatEvent with full metadata."""
         now_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         score, severity, reasons, sub_scores = self.compute_threat(
             object_type=object_type,
@@ -309,7 +144,6 @@ class ThreatFusionEngine:
         )
 
         event_id = f"EVT-{camera_id}-{track_id}-{int(time.time())}"
-
         ttf_val = context_kwargs.get("ttf_seconds")
         ttf_status = "estimated" if ttf_val is not None else "not_available"
         if ttf_val is not None and ttf_val <= 15:
@@ -323,18 +157,101 @@ class ThreatFusionEngine:
             object_type=object_type,
             bbox=bbox,
             confidence=round(confidence, 3),
+            tracking_confidence=1.0,
             zone="restricted" if context_kwargs.get("in_restricted_zone") else "normal",
             night=context_kwargs.get("is_night", False),
             direction="toward_fence" if context_kwargs.get("direction_toward_fence") else "normal",
             dwell_seconds=context_kwargs.get("dwell_seconds"),
             near_fence=context_kwargs.get("is_near_fence", False),
-            ttf_seconds=ttf_val,
+            distance_to_fence=context_kwargs.get("distance_to_fence"),
+            ttf_seconds=float(ttf_val) if ttf_val is not None else None,
             ttf_status=ttf_status,
-            cross_camera_confirmed=context_kwargs.get("has_cross_camera_match", False),
             cross_camera_confidence=context_kwargs.get("cross_camera_confidence"),
-            is_whitelisted=context_kwargs.get("is_whitelisted_patrol", False),
             threat_score=score,
             severity=severity,
             reasons=reasons,
-            sub_scores=sub_scores
+            human_reasons=[get_reason_label(r) for r in reasons],
+            status="ACTIVE"
         )
+
+    def evaluate_context(
+        self,
+        context: ContextAnalysisResult,
+        has_cross_camera: bool = False,
+        cross_camera_confidence: Optional[float] = None,
+        event_id: Optional[str] = None,
+        best_evidence_camera: Optional[str] = None,
+        best_evidence_score: Optional[float] = None,
+    ) -> ThreatEvent:
+        """Process structured context from ContextEngine and produce a stateful ThreatEvent."""
+        is_toward = (context.direction == DirectionState.TOWARD_FENCE)
+
+        eval_result = self.scorer.evaluate(
+            object_type=context.object_type,
+            in_restricted_zone=context.in_restricted_zone,
+            is_night=context.is_night,
+            is_toward_fence=is_toward,
+            is_loitering=context.is_loitering,
+            has_cross_camera=has_cross_camera,
+            is_near_fence=context.near_fence,
+            detection_confidence=context.detection_confidence,
+            tracking_confidence=context.tracking_confidence,
+            ttf_seconds=context.ttf_seconds,
+        )
+
+        track_id = context.track_id
+        now = context.timestamp_epoch
+
+        # Lifecycle & Debouncing
+        existing_event = self._active_events.get(track_id)
+        if existing_event is not None:
+            assigned_id = existing_event.event_id
+            status = "UPDATED"
+        else:
+            assigned_id = event_id or f"EVT-{context.camera_id}-{track_id}-{uuid.uuid4().hex[:6].upper()}"
+            status = "ACTIVE"
+
+        event = ThreatEvent(
+            event_id=assigned_id,
+            camera_id=context.camera_id,
+            track_id=track_id,
+            timestamp=context.timestamp,
+            object_type=context.object_type,
+            bbox=context.bbox,
+            confidence=context.detection_confidence,
+            tracking_confidence=context.tracking_confidence,
+            zone=context.zone_name,
+            night=context.is_night,
+            direction=context.direction.value,
+            dwell_seconds=context.dwell_seconds,
+            near_fence=context.near_fence,
+            distance_to_fence=context.distance_to_fence,
+            ttf_seconds=context.ttf_seconds,
+            ttf_status=context.ttf_status.value if context.ttf_status else None,
+            cross_camera_confidence=cross_camera_confidence if has_cross_camera else None,
+            threat_score=eval_result.threat_score,
+            severity=eval_result.severity.value,
+            reasons=eval_result.reasons,
+            human_reasons=eval_result.human_reasons,
+            status=status,
+            best_evidence_camera=best_evidence_camera,
+            best_evidence_score=best_evidence_score,
+        )
+
+        self._active_events[track_id] = event
+        self._last_alert_times[track_id] = now
+        return event
+
+    def resolve_track(self, track_id: str) -> Optional[ThreatEvent]:
+        """Mark a track's threat event as RESOLVED when track is terminated."""
+        event = self._active_events.pop(track_id, None)
+        self._last_alert_times.pop(track_id, None)
+        if event:
+            event.status = "RESOLVED"
+            return event
+        return None
+
+    def clear(self):
+        """Reset internal event states."""
+        self._active_events.clear()
+        self._last_alert_times.clear()
