@@ -418,6 +418,14 @@ class LowLatencyStreamer:
                 # Bounding box
                 cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
 
+                # Ground-contact foot tracking ellipse (anchoring 2D detection to 3D ground plane)
+                foot_cx = int((x1 + x2) / 2)
+                foot_cy = int(y2)
+                radius_x = max(8, int((x2 - x1) * 0.35))
+                radius_y = max(3, int(radius_x * 0.35))
+                cv2.ellipse(annotated, (foot_cx, foot_cy), (radius_x, radius_y), 0, 0, 360, box_color, 1, cv2.LINE_AA)
+                cv2.circle(annotated, (foot_cx, foot_cy), 2, box_color, -1, cv2.LINE_AA)
+
                 # Corner accent lines for tactical UI
                 corner_len = max(8, min(20, (x2 - x1) // 4))
                 # Top-left
