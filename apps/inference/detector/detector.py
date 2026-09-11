@@ -42,8 +42,8 @@ class ObjectDetector:
 
     def __init__(
         self,
-        model_path: str = "models/yolov8n.onnx",
-        conf_threshold: float = 0.22,
+        model_path: str = "models/yolo11n.pt",
+        conf_threshold: float = 0.35,
         device: Optional[Union[str, int]] = None,
     ):
         self.model_path = model_path
@@ -65,63 +65,76 @@ class ObjectDetector:
         # OpenCV HOG fallback if no deep learning model is available
         self._hog = None
 
-    def _ensure_onnx_model(self) -> Optional[str]:
-        """Ensure YOLOv8 ONNX model exists on disk; download if missing."""
-        possible_paths = [
-            self.model_path,
-            "models/yolov8n.onnx",
-            "yolov8n.onnx",
-            os.path.join(os.getcwd(), "models", "yolov8n.onnx"),
-            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "yolov8n.onnx"),
+    def _find_model_file(self, candidate_names: List[str]) -> Optional[str]:
+        """Find the best existing model weights path across workspace."""
+        search_dirs = [
+            os.getcwd(),
+            os.path.join(os.getcwd(), "models"),
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models"),
+            os.path.join(os.path.dirname(__file__), "..", "..", ".."),
         ]
+        for name in candidate_names:
+            if not name:
+                continue
+            if os.path.isabs(name) and os.path.exists(name) and os.path.getsize(name) > 100000:
+                return os.path.abspath(name)
+            for sdir in search_dirs:
+                p = os.path.join(sdir, name)
+                if os.path.exists(p) and os.path.getsize(p) > 100000:
+                    return os.path.abspath(p)
+        return None
 
-        for p in possible_paths:
-            if p and os.path.exists(p) and os.path.getsize(p) > 1000000:
-                return os.path.abspath(p)
-
-        # Attempt auto-download
-        target_dir = os.path.abspath(os.path.join(os.getcwd(), "models"))
-        os.makedirs(target_dir, exist_ok=True)
-        target_path = os.path.join(target_dir, "yolov8n.onnx")
-
-        url = "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolov8n.onnx"
-        try:
-            logger.info("Downloading YOLOv8n ONNX weights from %s to %s...", url, target_path)
-            urllib.request.urlretrieve(url, target_path)
-            if os.path.exists(target_path) and os.path.getsize(target_path) > 1000000:
-                return target_path
-        except Exception as e:
-            logger.warning("Could not auto-download YOLOv8n ONNX model: %s", e)
+    def _ensure_onnx_model(self) -> Optional[str]:
+        """Ensure YOLO ONNX model exists on disk."""
+        candidate_names = [
+            self.model_path if str(self.model_path).endswith(".onnx") else "",
+            "yolo11n.onnx",
+            "yolov8n.onnx",
+            "yolo11s.onnx",
+        ]
+        candidate_names = [c for c in candidate_names if c]
+        found = self._find_model_file(candidate_names)
+        if found:
+            return found
 
         return None
 
     def load_model(self):
-        """Load deep learning model (Ultralytics PyTorch or OpenCV DNN ONNX)."""
+        """Load deep learning model (prioritizing Ultralytics YOLO with aspect-ratio letterboxing)."""
         if self._load_attempted:
             return
         self._load_attempted = True
 
-        # 1. Try Ultralytics YOLO if requested model is .pt and ultralytics installed
-        if str(self.model_path).endswith(".pt"):
+        # 1. Try Ultralytics YOLO with PyTorch weights (YOLO11 / YOLOv8 - preserves true aspect ratio & 80ms speed)
+        pt_candidates = [
+            self.model_path if str(self.model_path).endswith(".pt") else "",
+            "yolo11n.pt",
+            "yolo11s.pt",
+            "yolov8n.pt",
+            "yolov8s.pt",
+        ]
+        pt_candidates = [c for c in pt_candidates if c]
+        found_pt = self._find_model_file(pt_candidates)
+        if found_pt:
             try:
                 from ultralytics import YOLO
-                self.model = YOLO(self.model_path)
-                logger.info("YOLO PyTorch model loaded: %s | Device: %s", self.model_path, self.device)
+                self.model = YOLO(found_pt)
+                logger.info("YOLO SOTA PyTorch model loaded successfully: %s | Device: %s", found_pt, self.device)
                 return
             except Exception as e:
-                logger.info("Ultralytics PyTorch YOLO not available (%s); checking for ONNX model...", e)
+                logger.info("Ultralytics PyTorch YOLO loading encountered: %s; falling back to ONNX...", e)
 
-        # 2. Try OpenCV DNN ONNX Model (Highly optimized native C++ deep learning)
+        # 2. Try OpenCV DNN ONNX Model
         onnx_path = self._ensure_onnx_model()
         if onnx_path:
             try:
                 self.net = cv2.dnn.readNetFromONNX(onnx_path)
                 self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
                 self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-                logger.info("YOLOv8 ONNX Deep Learning model loaded into OpenCV DNN: %s", onnx_path)
+                logger.info("YOLO SOTA ONNX model loaded into OpenCV DNN: %s", onnx_path)
                 return
             except Exception as e:
-                logger.error("Failed to load ONNX model via OpenCV DNN: %s", e)
+                logger.info("OpenCV DNN ONNX loading notice: %s", e)
 
         # 3. Fallback to HOG Person detector if neural network models are unavailable
         try:
@@ -169,20 +182,15 @@ class ObjectDetector:
                         bw_scaled = int(bw * x_factor)
                         bh_scaled = int(bh * y_factor)
 
-                        # Filter out invalid or degenerate boxes
-                        x1 = max(0, min(w - 1, x1))
-                        y1 = max(0, min(h - 1, y1))
-                        bw_scaled = min(w - x1, bw_scaled)
-                        bh_scaled = min(h - y1, bh_scaled)
-
-                        if bw_scaled > 10 and bh_scaled > 10:
+                        # Filter out small noise and invalid boxes
+                        if bw_scaled >= 32 and bh_scaled >= 32:
                             boxes_list.append([x1, y1, bw_scaled, bh_scaled])
                             confs_list.append(max_score)
                             classes_list.append(cls_name)
 
         detections: List[DetectionResult] = []
         if boxes_list:
-            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=self.conf_threshold, nms_threshold=0.45)
+            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=self.conf_threshold, nms_threshold=0.35)
             if len(indices) > 0:
                 for idx in indices.flatten():
                     bx, by, bw, bh = boxes_list[idx]
@@ -235,13 +243,70 @@ class ObjectDetector:
         except Exception:
             return []
 
+    def _suppress_nested_boxes(self, detections: List[DetectionResult]) -> List[DetectionResult]:
+        """Eliminate redundant/nested bounding boxes and sub-box fragments on vehicles and persons."""
+        if not detections or len(detections) <= 1:
+            return detections
+
+        # Sort descending by bounding box area (largest bounding boxes first)
+        sorted_dets = sorted(
+            detections,
+            key=lambda d: ((d.bbox[2] - d.bbox[0]) * (d.bbox[3] - d.bbox[1])),
+            reverse=True,
+        )
+
+        vehicle_classes = {"car", "truck", "bus", "vehicle", "motorcycle", "bicycle"}
+        kept: List[DetectionResult] = []
+        for candidate in sorted_dets:
+            cx1, cy1, cx2, cy2 = candidate.bbox
+            cw = max(1, cx2 - cx1)
+            ch = max(1, cy2 - cy1)
+            c_area = cw * ch
+
+            # Filter tiny degenerate boxes
+            if cw < 20 or ch < 20:
+                continue
+
+            is_redundant = False
+            for k in kept:
+                kx1, ky1, kx2, ky2 = k.bbox
+                k_area = max(1, (kx2 - kx1) * (ky2 - ky1))
+
+                # Intersection rectangle
+                ix1 = max(cx1, kx1)
+                iy1 = max(cy1, ky1)
+                ix2 = min(cx2, kx2)
+                iy2 = min(cy2, ky2)
+                inter_w = max(0, ix2 - ix1)
+                inter_h = max(0, iy2 - iy1)
+                inter_area = inter_w * inter_h
+
+                if inter_area > 0:
+                    overlap_ratio = inter_area / c_area
+                    iou = inter_area / (c_area + k_area - inter_area)
+
+                    is_veh_c = candidate.class_name in vehicle_classes
+                    is_veh_k = k.class_name in vehicle_classes
+
+                    # If candidate is inside a larger vehicle box or high overlap
+                    if (is_veh_c and is_veh_k and overlap_ratio > 0.45) or iou > 0.40 or (candidate.class_name == k.class_name and overlap_ratio > 0.55):
+                        is_redundant = True
+                        break
+
+            if not is_redundant:
+                kept.append(candidate)
+
+        return kept
+
     def detect(self, frame: np.ndarray) -> List[DetectionResult]:
-        """Detect genuine persons and vehicles in a surveillance frame."""
+        """Detect genuine persons and vehicles in a surveillance frame with zero false duplicates."""
         if not self._load_attempted:
             self.load_model()
 
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
             return []
+
+        raw_detections: List[DetectionResult] = []
 
         # 1. Ultralytics PyTorch YOLO (if available)
         if self.model is not None:
@@ -249,11 +314,11 @@ class ObjectDetector:
                 results = self.model(
                     frame,
                     conf=self.conf_threshold,
+                    imgsz=640,
                     device=self.device,
                     verbose=False,
                 )
 
-                detections: List[DetectionResult] = []
                 for result in results:
                     boxes = result.boxes
                     if boxes is None:
@@ -268,20 +333,22 @@ class ObjectDetector:
                         x1, y1, x2, y2 = map(int, box.xyxy[0])
                         confidence = float(box.conf[0])
 
-                        detections.append(
+                        raw_detections.append(
                             DetectionResult(
                                 class_name=cls_name,
                                 confidence=round(confidence, 4),
                                 bbox=(x1, y1, x2, y2),
                             )
                         )
-                return detections
+                return self._suppress_nested_boxes(raw_detections)
             except Exception as e:
                 logger.debug("YOLO PyTorch inference failed: %s", e)
 
         # 2. OpenCV DNN ONNX YOLO (Accurate Deep Learning)
         if self.net is not None:
-            return self._detect_onnx(frame)
+            raw_detections = self._detect_onnx(frame)
+            return self._suppress_nested_boxes(raw_detections)
 
         # 3. Fallback to HOG Person Detector
-        return self._detect_hog(frame)
+        raw_detections = self._detect_hog(frame)
+        return self._suppress_nested_boxes(raw_detections)

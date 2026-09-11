@@ -204,13 +204,13 @@ ByteTracker = ByteTrackTracker
 
 
 class SimpleTrackState:
-    """Maintains active track states and smooth IDs across consecutive frames."""
+    """Maintains active track states, persistent IDs across moving frames, and immediate expiry on exit."""
 
-    def __init__(self, iou_threshold: float = 0.20, max_lost_frames: int = 40):
+    def __init__(self, iou_threshold: float = 0.15, max_lost_frames: int = 4):
         self.iou_threshold = iou_threshold
         self.max_lost_frames = max_lost_frames
         self._next_id = 100
-        # track_id -> dict(bbox, class_name, confidence, lost_frames, last_timestamp)
+        # track_id -> dict(bbox, class_name, confidence, lost_frames, last_timestamp, hit_count)
         self.active_tracks: Dict[str, dict] = {}
 
     def update(
@@ -226,34 +226,50 @@ class SimpleTrackState:
         matched_track_ids = set()
 
         updated_tracks: List[TrackObject] = []
+        vehicle_set = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
 
-        # Match existing tracks using IoU + center proximity
+        # Match existing tracks using IoU + scale-adaptive center proximity
         for track_id, tdata in list(self.active_tracks.items()):
             best_score = 0.0
             best_idx = -1
+            t_bbox = tdata["bbox"]
+            tw = max(1, t_bbox[2] - t_bbox[0])
+            th = max(1, t_bbox[3] - t_bbox[1])
+            diag = math.hypot(tw, th)
+
             for i, det in enumerate(detections):
                 if i in matched_det_indices:
                     continue
                 # Match identical or compatible vehicle/person classes
-                if det.class_name != tdata["class_name"] and not (
-                    det.class_name in {"car", "truck", "bus", "motorcycle"} and tdata["class_name"] in {"car", "truck", "bus", "motorcycle"}
-                ):
+                is_c_veh = det.class_name in vehicle_set
+                is_t_veh = tdata["class_name"] in vehicle_set
+                if det.class_name != tdata["class_name"] and not (is_c_veh and is_t_veh):
                     continue
-                iou = self._calculate_iou(tdata["bbox"], det.bbox)
-                dist = self._center_distance(tdata["bbox"], det.bbox)
-                # Score combines IoU and center proximity
-                score = iou if iou > 0 else (0.35 if dist < 120 else 0.0)
+
+                iou = self._calculate_iou(t_bbox, det.bbox)
+                dist = self._center_distance(t_bbox, det.bbox)
+
+                # Distance score normalized by target scale
+                norm_dist = dist / max(30.0, diag)
+                if iou >= self.iou_threshold:
+                    score = 1.0 + iou
+                elif norm_dist <= 0.85:
+                    score = max(0.20, 1.0 - norm_dist)
+                else:
+                    score = 0.0
+
                 if score > best_score:
                     best_score = score
                     best_idx = i
 
-            if best_score >= self.iou_threshold and best_idx != -1:
+            if best_score > 0.0 and best_idx != -1:
                 matched_det_indices.add(best_idx)
                 matched_track_ids.add(track_id)
                 det = detections[best_idx]
                 tdata["bbox"] = det.bbox
                 tdata["confidence"] = det.confidence
                 tdata["lost_frames"] = 0
+                tdata["hit_count"] = tdata.get("hit_count", 1) + 1
                 tdata["last_timestamp"] = timestamp_str
 
                 updated_tracks.append(
@@ -282,6 +298,7 @@ class SimpleTrackState:
                     "class_name": det.class_name,
                     "confidence": det.confidence,
                     "lost_frames": 0,
+                    "hit_count": 1,
                     "last_timestamp": timestamp_str,
                 }
                 updated_tracks.append(
@@ -320,11 +337,12 @@ class SimpleTrackState:
         return intersection / union if union > 0 else 0.0
 
     def get_active_tracks(self, camera_id: str = "CAM-01") -> List[TrackObject]:
-        """Return currently active track objects with smooth persistence."""
+        """Return currently visible track objects (immediately purged when out of frame)."""
         tracks = []
         now_str = datetime.now(timezone.utc).isoformat()
         for track_id, tdata in list(self.active_tracks.items()):
-            if tdata.get("lost_frames", 0) <= 12:
+            # Only render tracks actively visible in current frame
+            if tdata.get("lost_frames", 0) == 0:
                 tracks.append(
                     TrackObject(
                         track_id=track_id,
@@ -339,4 +357,5 @@ class SimpleTrackState:
 
     def clear(self):
         self.active_tracks.clear()
+
 

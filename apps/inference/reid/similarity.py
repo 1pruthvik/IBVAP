@@ -162,7 +162,7 @@ class ColorSpatialHistReIDProvider(ReIDProvider):
 
 
 class TorchOSNetReIDProvider(ReIDProvider):
-    """PyTorch-based OSNet/ResNet feature extractor with automatic device fallback."""
+    """PyTorch-based deep feature extractor (Torchvision / OSNet CNN) with automatic device fallback."""
 
     def __init__(
         self,
@@ -180,22 +180,59 @@ class TorchOSNetReIDProvider(ReIDProvider):
     def _init_model(self):
         try:
             import torch
+            import torchvision.models as models
+
             if self.device == "cuda" and not torch.cuda.is_available():
                 self.device = "cpu"
-            # Optional weight loading if torchvision or torchreid is available
+
+            # Load SOTA lightweight deep feature extractor
+            try:
+                weights = models.MobileNet_V3_Small_Weights.DEFAULT
+                net = models.mobilenet_v3_small(weights=weights)
+                net.classifier = torch.nn.Identity()
+                net.eval()
+                net.to(self.device)
+                self._model = net
+            except Exception:
+                # Fallback to ResNet18 if available
+                net = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+                net.fc = torch.nn.Identity()
+                net.eval()
+                net.to(self.device)
+                self._model = net
         except Exception:
             self._model = None
 
     def _extract_impl(self, crop: np.ndarray) -> Optional[List[float]]:
         if self._model is not None:
             try:
+                import cv2
                 import torch
-                # Model inference on preprocessed tensor
-                pass
+
+                # Resize to standard Re-ID crop (256x128)
+                resized = cv2.resize(crop, (128, 256), interpolation=cv2.INTER_LINEAR)
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+
+                # Convert to BCHW float tensor [0, 1]
+                tensor = torch.from_numpy(rgb.transpose(2, 0, 1)).float().unsqueeze(0) / 255.0
+
+                # Standard ImageNet normalization
+                mean = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+                std = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+                tensor = (tensor - mean) / std
+
+                tensor = tensor.to(self.device)
+                with torch.no_grad():
+                    features = self._model(tensor)
+                    features = features.cpu().squeeze().numpy()
+
+                return features.flatten().tolist()
             except Exception:
                 pass
+
         # Graceful fallback to spatial color histogram
         return self._fallback._extract_impl(crop)
 
     def is_real_model(self) -> bool:
         return self._model is not None
+

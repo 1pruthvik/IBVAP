@@ -510,9 +510,9 @@ class LowLatencyStreamer:
             if ret and frame is not None:
                 self.frame_index += 1
                 h, w = frame.shape[:2]
-                if w > 1920:
-                    scale = 1920 / w
-                    frame = cv2.resize(frame, (1920, int(h * scale)), interpolation=cv2.INTER_AREA)
+                if w > 1280:
+                    scale = 1280.0 / w
+                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
 
                 # Dispatch frame copy to background AI thread if worker is ready
                 if self.pending_ai_frame is None:
@@ -533,10 +533,7 @@ class LowLatencyStreamer:
 
                 with self.lock:
                     self.latest_frame = frame
-                    if targets:
-                        self.active_targets = targets
-                    elif not tracks_to_render:
-                        self.active_targets = []
+                    self.active_targets = list(targets) if targets else []
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
 
@@ -861,6 +858,18 @@ async def snapshot_camera(
             "Access-Control-Allow-Origin": "*",
         }
     )
+
+
+@router.get("/{camera_id}/targets", summary="Retrieve active detected targets")
+async def get_active_targets(
+    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    source: Optional[str] = Query(None),
+):
+    """Retrieve the real-time list of AI-detected persons and vehicles with threat scores."""
+    st = find_streamer(camera_id, source)
+    if st:
+        return {"camera_id": camera_id, "targets": st.get_active_targets()}
+    return {"camera_id": camera_id, "targets": []}
 
 
 @router.get("/{camera_id}/health", response_model=CameraHealthSummaryResponse, summary="Get camera health summary")

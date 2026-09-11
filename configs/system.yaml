@@ -4,6 +4,22 @@ system:
   max_buffered_seconds: 30
   pre_event_seconds: 10
   post_event_seconds: 10
+
+models:
+  detector:
+    model_name: "yolo11n"
+    weights_path: "models/yolo11n.pt"
+    onnx_path: "models/yolo11n.onnx"
+    conf_threshold: 0.25
+  reid:
+    model_name: "torchvision_mobilenet_v3"
+    embedding_dim: 576
+  face:
+    model_name: "buffalo_sc" # or "buffalo_l"
+    embedding_dim: 512
+  anpr:
+    engine: "easyocr"
+    languages: ["en"]
   
 scheduler:
   low_risk_fps: 5
