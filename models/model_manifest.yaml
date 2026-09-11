@@ -1,0 +1,128 @@
+schema_version: 1.0.0
+platform: IBVAP - Intelligent Border Video Analytics Platform
+last_updated: '2026-09-11'
+models:
+  detector_primary:
+    name: YOLO11 Nano (SOTA Multi-Class Border Object Detector)
+    task: object_detection
+    source_url: https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
+    huggingface_repo: ultralytics/yolo11
+    revision: v8.3.0
+    local_path: models/detection/yolo11n.pt
+    format: pytorch_weights
+    size_bytes: 5613764
+    sha256: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+    license: AGPL-3.0
+    license_url: https://github.com/ultralytics/ultralytics/blob/main/LICENSE
+    input_resolution:
+    - 640
+    - 640
+    recommended_hardware: CPU / Edge GPU
+    classes:
+    - person
+    - car
+    - truck
+    - bus
+    - motorcycle
+    - bicycle
+    verified: true
+  detector_onnx:
+    name: YOLO11 Nano ONNX (Slimmed C++ Engine)
+    task: object_detection
+    source_url: ''
+    local_path: models/detection/yolo11n.onnx
+    format: onnx
+    size_bytes: 10741398
+    sha256: a5fde3a9146cdb14501a35ac4f9af8694a63248b111817157df724a814a9962f
+    license: AGPL-3.0
+    license_url: https://github.com/ultralytics/ultralytics/blob/main/LICENSE
+    input_resolution:
+    - 640
+    - 640
+    recommended_hardware: CPU / OpenVINO / TensorRT
+    verified: true
+  reid_primary:
+    name: OSNet-AIN x1.0 (MSMT17 Trained Person Appearance Extractor)
+    task: person_reidentification
+    source_url: https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_ain_x1_0_msmt17_256x128_amsgrad_ep50_lr0.0015_coslr_b64_fb10_softmax_labsmth_flip_jitter.pth
+    huggingface_repo: kaiyangzhou/osnet
+    revision: main
+    local_path: models/reid/osnet_ain_x1_0_msmt17.pth
+    format: pytorch_state_dict
+    size_bytes: 17293009
+    sha256: 8a07e8da38946f7cee37f4561617bf8b6d2fe8f3a4027852893ea092e46d919f
+    license: MIT
+    license_url: https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE
+    input_resolution:
+    - 256
+    - 128
+    embedding_dim: 512
+    recommended_hardware: CPU / CUDA GPU
+    verified: true
+  reid_lightweight:
+    name: OSNet x0.25 (Edge Optimized Person Re-ID)
+    task: person_reidentification
+    source_url: https://huggingface.co/kaiyangzhou/osnet/resolve/main/osnet_x0_25_msmt17_combineall_256x128_amsgrad_ep150_stp60_lr0.0015_b64_fb10_softmax_labelsmooth_flip_jitter.pth
+    huggingface_repo: kaiyangzhou/osnet
+    revision: main
+    local_path: models/reid/osnet_x0_25_msmt17.pth
+    format: pytorch_state_dict
+    size_bytes: 9336983
+    sha256: cf55163d78fc44c62c82f85ab62d39f10438679b5abe8c698ae08cfa84aa6e18
+    license: MIT
+    license_url: https://github.com/KaiyangZhou/deep-person-reid/blob/master/LICENSE
+    input_resolution:
+    - 256
+    - 128
+    embedding_dim: 512
+    recommended_hardware: Low-Power Edge CPU
+    verified: true
+  face_detector:
+    name: YuNet (High-Speed Lightweight Face Detector & Landmark Specialist)
+    task: face_detection
+    source_url: https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+    huggingface_repo: opencv/opencv_zoo
+    revision: main
+    local_path: models/face/face_detection_yunet_2023mar.onnx
+    format: onnx
+    size_bytes: 232589
+    sha256: 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+    license: Apache-2.0
+    license_url: https://github.com/opencv/opencv_zoo/blob/main/LICENSE
+    input_resolution:
+    - 320
+    - 320
+    recommended_hardware: CPU / Edge GPU
+    verified: true
+  face_recognizer:
+    name: SFace (Deep Facial Appearance Embedding Model)
+    task: face_recognition
+    source_url: https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+    huggingface_repo: opencv/opencv_zoo
+    revision: main
+    local_path: models/face/face_recognition_sface_2021dec.onnx
+    format: onnx
+    size_bytes: 38696353
+    sha256: 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+    license: Apache-2.0
+    license_url: https://github.com/opencv/opencv_zoo/blob/main/LICENSE
+    input_resolution:
+    - 112
+    - 112
+    embedding_dim: 128
+    recommended_hardware: CPU / Edge GPU
+    verified: true
+  anpr_indian:
+    name: Awiros Indian ANPR OCR Specialist
+    task: anpr_ocr
+    source_url: https://huggingface.co/Awiros/anpr-ocr/raw/main/en_dict.txt
+    huggingface_repo: Awiros/anpr-ocr
+    revision: main
+    local_path: models/anpr/en_dict.txt
+    format: dictionary
+    size_bytes: 124
+    sha256: 0a94bb85eb456a04aae7ba2505fde280818649440e122922adcc5f3ab073dc72
+    license: Apache-2.0
+    license_url: https://huggingface.co/Awiros/anpr-ocr
+    recommended_hardware: CPU / Edge GPU
+    verified: true

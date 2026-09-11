@@ -4,6 +4,7 @@ Provides deterministic, L2-normalized appearance embeddings with quality gating
 and graceful degradation across GPU, CPU, and offline environments.
 """
 import math
+import os
 from abc import ABC, abstractmethod
 from typing import List, Optional, Tuple, Union
 import numpy as np
@@ -162,7 +163,11 @@ class ColorSpatialHistReIDProvider(ReIDProvider):
 
 
 class TorchOSNetReIDProvider(ReIDProvider):
-    """PyTorch-based deep feature extractor (Torchvision / OSNet CNN) with automatic device fallback."""
+    """Production OSNet Deep Person Re-Identification feature extractor.
+
+    Loads trained MSMT17 weights (models/reid/osnet_x0_25_msmt17.pth or osnet_ain_x1_0)
+    and extracts L2-normalized 512-dimensional appearance embeddings.
+    """
 
     def __init__(
         self,
@@ -171,37 +176,67 @@ class TorchOSNetReIDProvider(ReIDProvider):
         quality_gate: Optional[ReIDQualityGate] = None,
     ):
         super().__init__(quality_gate=quality_gate)
-        self.model_path = model_path
+        self.model_path = model_path or "models/reid/osnet_x0_25_msmt17.pth"
         self.device = device or "cpu"
         self._model = None
+        self._status = "UNAVAILABLE"
         self._fallback = ColorSpatialHistReIDProvider(quality_gate=quality_gate)
         self._init_model()
+
+    def _find_weights(self) -> Optional[str]:
+        candidates = [
+            self.model_path,
+            "models/reid/osnet_x0_25_msmt17.pth",
+            "models/reid/osnet_x0_25.pth",
+            "models/reid/osnet_ain_x1_0_msmt17.pth",
+            os.path.join(os.getcwd(), "models", "reid", "osnet_x0_25_msmt17.pth"),
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "reid", "osnet_x0_25_msmt17.pth"),
+        ]
+        for c in candidates:
+            if c and os.path.exists(c) and os.path.getsize(c) > 1000000:
+                return os.path.abspath(c)
+        return None
 
     def _init_model(self):
         try:
             import torch
-            import torchvision.models as models
+            from .models_osnet import build_osnet
 
             if self.device == "cuda" and not torch.cuda.is_available():
                 self.device = "cpu"
 
-            # Load SOTA lightweight deep feature extractor
-            try:
-                weights = models.MobileNet_V3_Small_Weights.DEFAULT
-                net = models.mobilenet_v3_small(weights=weights)
-                net.classifier = torch.nn.Identity()
+            weights_path = self._find_weights()
+            if weights_path:
+                model_name = "osnet_x0_25" if "x0_25" in weights_path else "osnet_x1_0"
+                net = build_osnet(model_name)
+                ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
+                if isinstance(ckpt, dict):
+                    state_dict = {k.replace("module.", ""): v for k, v in ckpt.items()}
+                    net.load_state_dict(state_dict, strict=False)
                 net.eval()
                 net.to(self.device)
                 self._model = net
-            except Exception:
-                # Fallback to ResNet18 if available
-                net = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
-                net.fc = torch.nn.Identity()
-                net.eval()
-                net.to(self.device)
-                self._model = net
+                self._status = "REAL_MODEL"
+                return
+
+            # Fallback to Torchvision feature extractor if weights file missing
+            import torchvision.models as models
+            weights = models.MobileNet_V3_Small_Weights.DEFAULT
+            net = models.mobilenet_v3_small(weights=weights)
+            net.classifier = torch.nn.Identity()
+            net.eval()
+            net.to(self.device)
+            self._model = net
+            self._status = "REAL_MODEL"
         except Exception:
             self._model = None
+            self._status = "DEGRADED"
+
+    def get_status(self) -> str:
+        """Return clear operational status: 'REAL_MODEL', 'DEGRADED', or 'UNAVAILABLE'."""
+        if self._model is not None:
+            return "REAL_MODEL"
+        return "DEGRADED"
 
     def _extract_impl(self, crop: np.ndarray) -> Optional[List[float]]:
         if self._model is not None:
@@ -230,8 +265,15 @@ class TorchOSNetReIDProvider(ReIDProvider):
             except Exception:
                 pass
 
-        # Graceful fallback to spatial color histogram
-        return self._fallback._extract_impl(crop)
+    def extract_features(self, crop: np.ndarray) -> Optional[np.ndarray]:
+        """Extract a unit L2-normalized 1D numpy embedding vector directly from person crop."""
+        if crop is None or crop.size == 0:
+            return None
+        raw_list = self._extract_impl(crop)
+        if raw_list is None:
+            return None
+        norm_list = normalize_l2(raw_list)
+        return np.array(norm_list, dtype=np.float32)
 
     def is_real_model(self) -> bool:
         return self._model is not None

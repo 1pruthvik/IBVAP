@@ -44,18 +44,29 @@ class ANPRReader:
         self,
         min_plate_confidence: float = 0.50,
         device: Optional[str] = None,
+        model_storage_dir: str = "models/anpr",
         auto_load: bool = True,
     ):
         self.min_plate_confidence = min_plate_confidence
         self.device = device
+        self.model_storage_dir = model_storage_dir
         self.use_gpu = False
         self.reader: Optional[object] = None
+        self.status: str = "UNAVAILABLE"
 
         # Multi-frame consensus cache: track_id -> list of (plate_text, confidence)
         self._history: Dict[str, List[Tuple[str, float]]] = {}
 
         if auto_load:
             self.load_model()
+
+    def is_real_model(self) -> bool:
+        """Return True only when real deep-learning OCR reader is loaded."""
+        return self.reader is not None and self.status == "REAL_MODEL"
+
+    def get_status(self) -> str:
+        """Return operational status: REAL_MODEL, DEGRADED, or UNAVAILABLE."""
+        return self.status
 
     def _resolve_gpu(self) -> bool:
         """Resolve whether to run OCR on GPU or CPU."""
@@ -76,21 +87,47 @@ class ANPRReader:
         return has_cuda
 
     def load_model(self) -> bool:
-        """Initialize and prepare the EasyOCR Reader."""
+        """Initialize and prepare the EasyOCR Reader from local models directory."""
         if not EASYOCR_AVAILABLE:
             logger.warning("EasyOCR is unavailable; ANPRReader running in degraded fallback mode.")
             self.reader = None
+            self.status = "UNAVAILABLE"
             return False
 
         try:
             self.use_gpu = self._resolve_gpu()
-            logger.info(f"Loading EasyOCR Reader (gpu={self.use_gpu})...")
-            self.reader = easyocr.Reader(["en"], gpu=self.use_gpu)
-            logger.info("EasyOCR Reader loaded successfully.")
-            return True
+            # Try loading from models/anpr without requiring runtime internet
+            os.makedirs(self.model_storage_dir, exist_ok=True)
+            try:
+                self.reader = easyocr.Reader(
+                    ["en"],
+                    gpu=self.use_gpu,
+                    model_storage_directory=self.model_storage_dir,
+                    download_enabled=False,
+                )
+                self.status = "REAL_MODEL"
+                logger.info(f"Loaded EasyOCR Reader from {self.model_storage_dir} (gpu={self.use_gpu}).")
+                return True
+            except Exception as e_local:
+                # Try default user directory
+                try:
+                    self.reader = easyocr.Reader(
+                        ["en"],
+                        gpu=self.use_gpu,
+                        download_enabled=False,
+                    )
+                    self.status = "REAL_MODEL"
+                    logger.info("Loaded EasyOCR Reader from system cache.")
+                    return True
+                except Exception:
+                    logger.info(f"Local ANPR OCR weights not found ({e_local}). ANPR operating in UNAVAILABLE status.")
+                    self.reader = None
+                    self.status = "UNAVAILABLE"
+                    return False
         except Exception as e:
-            logger.error(f"Failed to load EasyOCR: {e}. Falling back to degraded mode.")
+            logger.error(f"Failed to initialize EasyOCR: {e}.")
             self.reader = None
+            self.status = "UNAVAILABLE"
             return False
 
     def extract_plate_region(self, vehicle_crop: np.ndarray) -> Optional[np.ndarray]:

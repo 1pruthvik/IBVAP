@@ -144,6 +144,22 @@ class ObjectDetector:
         except Exception as e:
             logger.warning("Failed to initialize HOG fallback: %s", e)
 
+    def is_real_model(self) -> bool:
+        """Return True only when real deep learning model (PyTorch or ONNX) is loaded."""
+        if not self._load_attempted:
+            self.load_model()
+        return self.model is not None or self.net is not None
+
+    def get_status(self) -> str:
+        """Return operational status: REAL_MODEL, DEGRADED, or UNAVAILABLE."""
+        if not self._load_attempted:
+            self.load_model()
+        if self.model is not None or self.net is not None:
+            return "REAL_MODEL"
+        elif self._hog is not None:
+            return "DEGRADED"
+        return "UNAVAILABLE"
+
     def _detect_onnx(self, frame: np.ndarray) -> List[DetectionResult]:
         """Perform accurate deep learning inference via OpenCV DNN ONNX."""
         if self.net is None:

@@ -44,9 +44,11 @@ venv.bak/
 *.swo
 *~
 
-# Model weights and artifacts (keep .gitkeep)
+# Model weights and artifacts (keep manifest & .gitkeep)
 models/*
 !models/.gitkeep
+!models/**/.gitkeep
+!models/model_manifest.yaml
 *.pt
 *.pth
 *.onnx
