@@ -141,7 +141,7 @@ export const App: React.FC = () => {
       } catch (err) {
         // Silent background poll error
       }
-    }, 60);
+    }, 180);
 
     return () => clearInterval(interval);
   }, [isConnected, cameraId, rtspUrl]);

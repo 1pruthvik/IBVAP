@@ -4,12 +4,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   Edit3,
   Trash2,
-  ShieldAlert,
-  Radio,
-  Compass,
-  Layers,
-  Eye,
-  Check,
   AlertTriangle
 } from 'lucide-react';
 import { DetectedTarget } from '../../App';
@@ -119,7 +113,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     ttf: number;
   } | null>(null);
 
-  // Kinematics, Dead Reckoning & Motion Trails
+  // Kinematics & 3D Objects Maps
   const kinematicStates = useRef<Map<string, TargetKinematicState>>(new Map());
   const trackHistories = useRef<Map<string, TrackHistoryPoint[]>>(new Map());
   const entityMeshes = useRef<Map<string, THREE.Group>>(new Map());
@@ -132,7 +126,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const raycaster = useRef(new THREE.Raycaster());
   const mouseVec = useRef(new THREE.Vector2());
 
-  // Convert 2D Video Detection Bounding Box to 3D World Ground Coordinates
+  // 2D Camera Bounding Box to 3D World Ground Coordinates Homography
   const project2DTo3D = useCallback((bbox?: number[]): { x: number; z: number } => {
     let [x1, y1, x2, y2] = bbox && bbox.length >= 4 ? bbox : [640, 360, 680, 420];
     const W = 1280;
@@ -156,7 +150,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     return { x, z };
   }, []);
 
-  // Compute distance from point to line segment
+  // Distance from point to line segment
   const computeDistanceToSegment = (
     x0: number,
     z0: number,
@@ -205,7 +199,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Setup Three.js Scene, Controls & Environment
+  // Setup Three.js Scene, Controls & Lightweight Environment
   useEffect(() => {
     if (!mountRef.current) return;
     const container = mountRef.current;
@@ -218,22 +212,20 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     scene.fog = new THREE.FogExp2(0x02040a, 0.012);
     sceneRef.current = scene;
 
-    // 2. Camera: Positioned with tactical perspective matching CCTV angle
+    // 2. Camera
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 500);
     camera.position.set(0, 28, 30);
     camera.lookAt(0, 0, -4);
     cameraRef.current = camera;
 
-    // 3. Renderer
+    // 3. Optimized Renderer
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha: true,
+      alpha: false,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
@@ -241,32 +233,24 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     // 4. OrbitControls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.05;
+    controls.dampingFactor = 0.08;
     controls.screenSpacePanning = true;
     controls.maxPolarAngle = Math.PI / 2 - 0.05;
     controls.minDistance = 6;
     controls.maxDistance = 140;
     controlsRef.current = controls;
 
-    // 5. Tactical Lighting
-    const ambientLight = new THREE.AmbientLight(0x1e293b, 2.5);
+    // 5. Lighting
+    const ambientLight = new THREE.AmbientLight(0x1e293b, 2.8);
     scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 2.5);
+    const dirLight = new THREE.DirectionalLight(0x38bdf8, 2.2);
     dirLight.position.set(20, 45, 20);
-    dirLight.castShadow = true;
     scene.add(dirLight);
 
-    const pointLight = new THREE.PointLight(0x0284c7, 2.0, 80);
-    pointLight.position.set(0, 18, 0);
-    scene.add(pointLight);
-
     // 6. Ground Tactical Grid
-    const groundGeo = new THREE.PlaneGeometry(140, 140, 40, 40);
-    const groundMat = new THREE.MeshBasicMaterial({
-      color: 0x030712,
-      depthWrite: true,
-    });
+    const groundGeo = new THREE.PlaneGeometry(140, 140, 1, 1);
+    const groundMat = new THREE.MeshBasicMaterial({ color: 0x030712 });
     const groundMesh = new THREE.Mesh(groundGeo, groundMat);
     groundMesh.rotation.x = -Math.PI / 2;
     groundMesh.position.y = -0.01;
@@ -277,22 +261,18 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     gridHelper.position.y = 0.01;
     scene.add(gridHelper);
 
-    const fineGrid = new THREE.GridHelper(140, 140, 0x0369a1, 0x080e1a);
-    fineGrid.position.y = 0.005;
-    scene.add(fineGrid);
-
-    // 7. Tactical Frustum of Surveillance Camera CAM-01
+    // 7. Tactical Camera CAM-01 Frustum
     const camOrigin = new THREE.Vector3(0, 10, -28);
     const frustumTarget = new THREE.Vector3(0, 0, 6);
 
     const poleGeo = new THREE.CylinderGeometry(0.25, 0.35, 10, 8);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.2 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
     const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(camOrigin.x, camOrigin.y / 2, camOrigin.z);
+    pole.position.set(camOrigin.x, 5, camOrigin.z);
     scene.add(pole);
 
     const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.4);
-    const camHeadMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.8 });
+    const camHeadMat = new THREE.MeshStandardMaterial({ color: 0x0284c7 });
     const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
     camHead.position.copy(camOrigin);
     camHead.lookAt(frustumTarget);
@@ -305,7 +285,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       color: 0x38bdf8,
       wireframe: true,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.12,
     });
     const fCone = new THREE.Mesh(coneGeo, coneMat);
     fCone.position.set(camOrigin.x, camOrigin.y / 2, camOrigin.z + fHeight / 2);
@@ -314,83 +294,34 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
     scene.add(previewFenceGroup.current);
 
-    // 8. 60 FPS Continuous Dead Reckoning & Physics Extrapolation Loop
+    // 8. Super-Smooth 60 FPS Kinematics Render Loop (Zero-Jank / Lightweight)
     let clock = new THREE.Clock();
     const animate = () => {
       animFrameRef.current = requestAnimationFrame(animate);
-      const dt = Math.min(clock.getDelta(), 0.1);
-      const time = clock.getElapsedTime();
+      const dt = Math.min(clock.getDelta(), 0.05);
       const now = Date.now();
 
-      scene.traverse((obj) => {
-        if (obj.userData?.isFenceLaser) {
-          const mat = obj as THREE.Mesh;
-          if (mat.material && 'opacity' in mat.material) {
-            const isSel = obj.userData?.isSelected;
-            (mat.material as THREE.Material).opacity = (isSel ? 0.75 : 0.45) + Math.sin(time * 6) * 0.15;
-          }
-        }
-        if (obj.userData?.isPulseRing) {
-          const s = 1.0 + Math.sin(time * 5 + (obj.userData.phase || 0)) * 0.25;
-          obj.scale.set(s, 1, s);
-        }
-        if (obj.userData?.isHeadlight) {
-          const hMesh = obj as THREE.Mesh;
-          if (hMesh.material && 'opacity' in hMesh.material) {
-            (hMesh.material as THREE.Material).opacity = 0.35 + Math.sin(time * 4) * 0.05;
-          }
-        }
-      });
-
-      // Smooth Continuous Dead Reckoning Extrapolation
+      // Update positions with continuous velocity dead-reckoning
       kinematicStates.current.forEach((st, trackId) => {
         const mesh = entityMeshes.current.get(trackId);
         if (mesh) {
-          const elapsedSec = Math.min(0.8, (now - st.lastTime) / 1000);
+          const elapsedSec = Math.min(0.5, (now - st.lastTime) / 1000);
           const targetX = st.lastPos.x + st.velocity.x * elapsedSec;
           const targetZ = st.lastPos.z + st.velocity.z * elapsedSec;
 
-          // High-framerate exponential position smoothing
-          mesh.position.x += (targetX - mesh.position.x) * Math.min(1.0, dt * 14.0);
-          mesh.position.z += (targetZ - mesh.position.z) * Math.min(1.0, dt * 14.0);
+          // Smooth exponential position lerp
+          const lerpFactor = Math.min(1.0, dt * 16.0);
+          mesh.position.x += (targetX - mesh.position.x) * lerpFactor;
+          mesh.position.z += (targetZ - mesh.position.z) * lerpFactor;
 
-          // Smooth rotational heading alignment
+          // Smooth heading orientation
           const currentSpeed = Math.hypot(st.velocity.x, st.velocity.z);
-          if (currentSpeed > 0.25) {
+          if (currentSpeed > 0.2) {
             const targetAngle = Math.atan2(st.velocity.x, st.velocity.z);
             let diff = targetAngle - mesh.rotation.y;
             while (diff < -Math.PI) diff += Math.PI * 2;
             while (diff > Math.PI) diff -= Math.PI * 2;
-            mesh.rotation.y += diff * Math.min(1.0, dt * 8.0);
-          }
-
-          // Update motion trail point
-          let history = trackHistories.current.get(trackId) || [];
-          const lastH = history[history.length - 1];
-          if (!lastH || Math.hypot(mesh.position.x - lastH.x, mesh.position.z - lastH.z) > 0.3) {
-            history.push({ x: mesh.position.x, z: mesh.position.z, time: now });
-            history = history.filter((p) => now - p.time < 12000).slice(-40);
-            trackHistories.current.set(trackId, history);
-
-            if (history.length >= 2) {
-              const points = history.map((p) => new THREE.Vector3(p.x, 0.08, p.z));
-              let trailLine = trailLines.current.get(trackId);
-              const isThreat = (st.targetData.threat_score || 0) >= 50;
-              if (!trailLine) {
-                const trailGeo = new THREE.BufferGeometry().setFromPoints(points);
-                const trailMat = new THREE.LineBasicMaterial({
-                  color: isThreat ? 0xef4444 : 0x10b981,
-                  transparent: true,
-                  opacity: 0.8,
-                  linewidth: 3,
-                });
-                trailLine = new THREE.Line(trailGeo, trailMat);
-                scene.add(trailLine);
-                trailLines.current.set(trackId, trailLine);
-              } else {
-                trailLine.geometry.setFromPoints(points);
-              }
-            }
+            mesh.rotation.y += diff * Math.min(1.0, dt * 10.0);
           }
         }
       });
@@ -400,7 +331,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     };
     animate();
 
-    // 9. Resize Observer
     const handleResize = () => {
       if (!container || !rendererRef.current || !cameraRef.current) return;
       const w = container.clientWidth;
@@ -412,7 +342,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     };
     window.addEventListener('resize', handleResize);
 
-    // 10. Mouse Move Listener
+    // Mouse Move Listener
     const onPointerMove = (e: MouseEvent) => {
       const gPt = getGroundPoint(e);
 
@@ -439,17 +369,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           laserMesh.position.set(midPoint.x, 1.4, midPoint.z);
           laserMesh.lookAt(new THREE.Vector3(midPoint.x - dir.z, 1.4, midPoint.z + dir.x));
           previewFenceGroup.current.add(laserMesh);
-
-          const postGeo = new THREE.CylinderGeometry(0.2, 0.25, 3.2, 8);
-          const postMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.8 });
-
-          const post1 = new THREE.Mesh(postGeo, postMat);
-          post1.position.set(p1.x, 1.6, p1.z);
-          previewFenceGroup.current.add(post1);
-
-          const post2 = new THREE.Mesh(postGeo, postMat);
-          post2.position.set(p2.x, 1.6, p2.z);
-          previewFenceGroup.current.add(post2);
         }
         return;
       }
@@ -530,7 +449,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       }
     };
 
-    // 11. Mouse Down Handler
     const onPointerDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       const gPt = getGroundPoint(e);
@@ -611,7 +529,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       }
     };
 
-    // 12. Mouse Up Handler
     const onPointerUp = () => {
       if (draggingFence.current) {
         draggingFence.current = null;
@@ -696,7 +613,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           isEndPost ? 0.22 : 0.12,
           isEndPost ? 0.28 : 0.15,
           3.2,
-          12
+          8
         );
         const postMat = new THREE.MeshStandardMaterial({
           color: isSelected ? 0x0284c7 : 0x475569,
@@ -707,7 +624,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         postMesh.position.set(postPos.x, 1.6, postPos.z);
         fenceGrp.add(postMesh);
 
-        const beaconGeo = new THREE.SphereGeometry(isEndPost ? 0.28 : 0.18, 12, 12);
+        const beaconGeo = new THREE.SphereGeometry(isEndPost ? 0.28 : 0.18, 8, 8);
         const beaconMat = new THREE.MeshBasicMaterial({
           color: isSelected ? 0x38bdf8 : 0xff3333,
         });
@@ -735,7 +652,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     });
   }, [fences, selectedFenceId]);
 
-  // Update Dynamic 3D Entities & Ingest Kinematics for 60 FPS Extrapolation
+  // Sync Live Targets, Build Sleek Motion Tails, and Instantly Purge When Out of Frame
   useEffect(() => {
     if (!sceneRef.current) return;
     const scene = sceneRef.current;
@@ -750,20 +667,19 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       const newPos = new THREE.Vector3(pos.x, 0, pos.z);
       const isThreat = (target.threat_score || 0) >= 50;
 
-      // Update Kinematic velocity state with exponential smoothing
+      // Update Kinematic velocity state
       const existingState = kinematicStates.current.get(target.track_id);
       if (existingState) {
-        const dt = Math.max(0.016, (now - existingState.lastTime) / 1000);
-        if (dt < 2.0) {
+        const dt = Math.max(0.02, (now - existingState.lastTime) / 1000);
+        if (dt < 1.5) {
           const rawVx = (newPos.x - existingState.lastPos.x) / dt;
           const rawVz = (newPos.z - existingState.lastPos.z) / dt;
           const rawSpeed = Math.hypot(rawVx, rawVz);
           const maxSpeed = 16.0;
           const scale = rawSpeed > maxSpeed ? maxSpeed / rawSpeed : 1.0;
 
-          // Smooth velocity with EMA
-          existingState.velocity.x = existingState.velocity.x * 0.35 + rawVx * scale * 0.65;
-          existingState.velocity.z = existingState.velocity.z * 0.35 + rawVz * scale * 0.65;
+          existingState.velocity.x = existingState.velocity.x * 0.3 + rawVx * scale * 0.7;
+          existingState.velocity.z = existingState.velocity.z * 0.3 + rawVz * scale * 0.7;
         }
         existingState.lastPos.copy(newPos);
         existingState.lastTime = now;
@@ -776,6 +692,37 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           heading: 0,
           targetData: target,
         });
+      }
+
+      // Record sleek short motion trail (last 6 points / 1.5 seconds)
+      let history = trackHistories.current.get(target.track_id) || [];
+      const lastPoint = history[history.length - 1];
+      if (!lastPoint || Math.hypot(pos.x - lastPoint.x, pos.z - lastPoint.z) > 0.3 || now - lastPoint.time > 100) {
+        history.push({ x: pos.x, z: pos.z, time: now });
+      }
+      history = history.filter((p) => now - p.time < 1600).slice(-8);
+      trackHistories.current.set(target.track_id, history);
+
+      // Render sleek trailing motion tail
+      if (history.length >= 2) {
+        const points = history.map((p) => new THREE.Vector3(p.x, 0.08, p.z));
+        let trailLine = trailLines.current.get(target.track_id);
+        if (!trailLine) {
+          const trailGeo = new THREE.BufferGeometry().setFromPoints(points);
+          const trailMat = new THREE.LineBasicMaterial({
+            color: isThreat ? 0xef4444 : 0x10b981,
+            transparent: true,
+            opacity: 0.7,
+            linewidth: 2,
+          });
+          trailLine = new THREE.Line(trailGeo, trailMat);
+          scene.add(trailLine);
+          trailLines.current.set(target.track_id, trailLine);
+        } else {
+          trailLine.geometry.dispose();
+          trailLine.geometry = new THREE.BufferGeometry().setFromPoints(points);
+          (trailLine.material as THREE.LineBasicMaterial).color.setHex(isThreat ? 0xef4444 : 0x10b981);
+        }
       }
 
       // Compute Fence Proximity & TTF
@@ -798,7 +745,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         }
       }
 
-      // Build or update 3D Avatar (Cyber Vehicle / Humanoid)
+      // Build 3D Avatar (Cyber Vehicle / Humanoid)
       let entityGrp = entityMeshes.current.get(target.track_id);
       const isPerson = (target.object_type || '').toLowerCase() === 'person';
       const entityColor = isThreat ? 0xef4444 : 0x10b981;
@@ -807,7 +754,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       if (!entityGrp) {
         entityGrp = new THREE.Group();
 
-        // Pulsing Ground Underglow Beacon
         const ringGeo = new THREE.RingGeometry(isPerson ? 0.7 : 1.6, isPerson ? 1.0 : 2.2, 24);
         const ringMat = new THREE.MeshBasicMaterial({
           color: entityColor,
@@ -818,11 +764,9 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         const ringMesh = new THREE.Mesh(ringGeo, ringMat);
         ringMesh.rotation.x = -Math.PI / 2;
         ringMesh.position.y = 0.04;
-        ringMesh.userData = { isPulseRing: true, phase: Math.random() * Math.PI };
         entityGrp.add(ringMesh);
 
         if (isPerson) {
-          // Humanoid Model
           const bodyGeo = new THREE.CapsuleGeometry(0.38, 1.2, 4, 8);
           const bodyMat = new THREE.MeshStandardMaterial({
             color: entityColor,
@@ -841,7 +785,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           headMesh.position.y = 1.95;
           entityGrp.add(headMesh);
         } else {
-          // Vehicle Model with Headlight Beams
           const carBodyGrp = new THREE.Group();
 
           const chassisGeo = new THREE.BoxGeometry(2.2, 0.75, 4.2);
@@ -879,13 +822,11 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           const leftBeam = new THREE.Mesh(lightBeamGeo, lightBeamMat);
           leftBeam.rotation.x = Math.PI / 2;
           leftBeam.position.set(-0.8, 0.4, 4.2);
-          leftBeam.userData = { isHeadlight: true };
           carBodyGrp.add(leftBeam);
 
           const rightBeam = new THREE.Mesh(lightBeamGeo, lightBeamMat);
           rightBeam.rotation.x = Math.PI / 2;
           rightBeam.position.set(0.8, 0.4, 4.2);
-          rightBeam.userData = { isHeadlight: true };
           carBodyGrp.add(rightBeam);
 
           const tailGeo = new THREE.BoxGeometry(0.5, 0.18, 0.1);
@@ -918,10 +859,9 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       entityGrp.scale.setScalar(isSelected ? 1.3 : 1.0);
     });
 
-    // Clean up expired entities after 3.5s
+    // INSTANT PURGE WHEN OUT OF FRAME: Remove entity & trail immediately when not in video detections
     entityMeshes.current.forEach((mesh, trackId) => {
-      const st = kinematicStates.current.get(trackId);
-      if (st && now - st.lastTime > 3500 && !currentTrackIds.has(trackId)) {
+      if (!currentTrackIds.has(trackId)) {
         scene.remove(mesh);
         entityMeshes.current.delete(trackId);
         kinematicStates.current.delete(trackId);
@@ -929,8 +869,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     });
 
     trailLines.current.forEach((line, trackId) => {
-      const st = kinematicStates.current.get(trackId);
-      if (st && now - st.lastTime > 3500 && !currentTrackIds.has(trackId)) {
+      if (!currentTrackIds.has(trackId)) {
         scene.remove(line);
         line.geometry.dispose();
         trailLines.current.delete(trackId);
@@ -941,7 +880,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     setActiveBreachAlert(closestBreach);
   }, [targets, project2DTo3D, fences, selectedTargetId]);
 
-  // Switch View Presets
   const applyViewPreset = (preset: '3d' | '2d') => {
     setViewPreset(preset);
     if (!cameraRef.current || !controlsRef.current) return;
@@ -960,7 +898,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
   return (
     <div className={`relative w-full h-full bg-black overflow-hidden select-none ${className}`}>
-      {/* 3D WebGL Canvas Surface */}
       <div
         ref={mountRef}
         className={`w-full h-full touch-none select-none ${
@@ -972,7 +909,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         }`}
       />
 
-      {/* Top HUD Controls: 2D/3D Mode & Draw Fence */}
       <div className="absolute top-4 right-5 flex items-center space-x-2 z-20">
         <div className="bg-black/80 backdrop-blur-md rounded-full border border-white/10 p-1 flex items-center space-x-1 text-xs shadow-lg">
           <button
@@ -1087,7 +1023,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
       <div className="absolute bottom-4 left-5 bg-black/70 backdrop-blur-md px-3.5 py-1.5 rounded-lg border border-white/10 text-[11px] font-mono text-neutral-300 flex items-center space-x-2 z-20">
         <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-        <span>3D Real-Time Extrapolation: {targets.length} Target(s) Active</span>
+        <span>3D Ground Synchronization: {targets.length} Target(s) Active</span>
       </div>
     </div>
   );
