@@ -257,6 +257,7 @@ class LowLatencyStreamer:
         self.detector = ObjectDetector()
         self.tracker = SimpleTrackState(iou_threshold=0.10, max_lost_frames=1, min_hits=2)
         self.orchestrator = CoreAIOrchestrator()
+        self._last_rendered_track_ids = set()
         self.frame_index = 0
         
         # Start Grabber & AI background threads
@@ -522,6 +523,13 @@ class LowLatencyStreamer:
 
                 # Get currently active tracked objects
                 tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
+
+                # Clean up expired tracks from AI orchestrator memory
+                current_tids = {t.track_id for t in tracks_to_render}
+                lost_tids = self._last_rendered_track_ids - current_tids
+                for lost_id in lost_tids:
+                    self.orchestrator.remove_track(lost_id)
+                self._last_rendered_track_ids = current_tids
 
                 # 2. Draw dynamic green/red boxes and extract target snapshots
                 annotated_frame, targets = self._draw_tactical_overlays(frame, tracks_to_render)

@@ -129,18 +129,21 @@ class MovementEngine:
         else:
             movement_state = MovementState.MOVING
 
-        # Loitering / Dwell detection
+        # Loitering / Dwell detection (only valid for stationary or lingering targets)
         current_x, current_y = p_last.foot_point
         dwell_start_time = p_last.timestamp
-        for pt in reversed(history):
-            dist_from_current = math.hypot(pt.foot_point[0] - current_x, pt.foot_point[1] - current_y)
-            if dist_from_current <= self.loitering_radius_px:
-                dwell_start_time = pt.timestamp
-            else:
-                break
-        
-        dwell_seconds = max(0.0, p_last.timestamp - dwell_start_time)
-        is_loitering = dwell_seconds >= self.min_dwell_seconds
+        if movement_state == MovementState.MOVING and avg_speed >= 8.0:
+            dwell_seconds = 0.0
+            is_loitering = False
+        else:
+            for pt in reversed(history):
+                dist_from_current = math.hypot(pt.foot_point[0] - current_x, pt.foot_point[1] - current_y)
+                if dist_from_current <= self.loitering_radius_px:
+                    dwell_start_time = pt.timestamp
+                else:
+                    break
+            dwell_seconds = max(0.0, p_last.timestamp - dwell_start_time)
+            is_loitering = dwell_seconds >= self.min_dwell_seconds
 
         # Movement direction relative to Virtual Fence
         direction_state = DirectionState.UNKNOWN
@@ -169,10 +172,10 @@ class MovementEngine:
 
         delta_dist = curr_dist - early_dist
         
-        # A decrease in distance to fence indicates moving toward fence
-        if delta_dist < -2.0:
+        # A decrease in distance indicates moving toward fence if in actionable vicinity (<= 150px)
+        if delta_dist < -3.0 and curr_dist <= 150.0:
             return DirectionState.TOWARD_FENCE
-        elif delta_dist > 2.0:
+        elif delta_dist > 3.0:
             return DirectionState.AWAY_FROM_FENCE
         else:
             if movement_state == MovementState.STATIONARY:
