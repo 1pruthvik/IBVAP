@@ -206,7 +206,7 @@ ByteTracker = ByteTrackTracker
 class SimpleTrackState:
     """Maintains active track states and smooth IDs across consecutive frames."""
 
-    def __init__(self, iou_threshold: float = 0.3, max_lost_frames: int = 30):
+    def __init__(self, iou_threshold: float = 0.20, max_lost_frames: int = 40):
         self.iou_threshold = iou_threshold
         self.max_lost_frames = max_lost_frames
         self._next_id = 100
@@ -222,25 +222,32 @@ class SimpleTrackState:
         """Match detections to existing tracks or spawn new track IDs."""
         if timestamp_str is None:
             timestamp_str = datetime.now(timezone.utc).isoformat()
-        updated_tracks: List[TrackObject] = []
         matched_det_indices = set()
         matched_track_ids = set()
 
-        # Match existing tracks using IoU
+        updated_tracks: List[TrackObject] = []
+
+        # Match existing tracks using IoU + center proximity
         for track_id, tdata in list(self.active_tracks.items()):
-            best_iou = 0.0
+            best_score = 0.0
             best_idx = -1
             for i, det in enumerate(detections):
                 if i in matched_det_indices:
                     continue
-                if det.class_name != tdata["class_name"]:
+                # Match identical or compatible vehicle/person classes
+                if det.class_name != tdata["class_name"] and not (
+                    det.class_name in {"car", "truck", "bus", "motorcycle"} and tdata["class_name"] in {"car", "truck", "bus", "motorcycle"}
+                ):
                     continue
                 iou = self._calculate_iou(tdata["bbox"], det.bbox)
-                if iou > best_iou:
-                    best_iou = iou
+                dist = self._center_distance(tdata["bbox"], det.bbox)
+                # Score combines IoU and center proximity
+                score = iou if iou > 0 else (0.35 if dist < 120 else 0.0)
+                if score > best_score:
+                    best_score = score
                     best_idx = i
-            
-            if best_iou >= self.iou_threshold and best_idx != -1:
+
+            if best_score >= self.iou_threshold and best_idx != -1:
                 matched_det_indices.add(best_idx)
                 matched_track_ids.add(track_id)
                 det = detections[best_idx]
@@ -249,7 +256,6 @@ class SimpleTrackState:
                 tdata["lost_frames"] = 0
                 tdata["last_timestamp"] = timestamp_str
 
-                prefix = "P" if det.class_name == "person" else "V"
                 updated_tracks.append(
                     TrackObject(
                         track_id=track_id,
@@ -291,6 +297,13 @@ class SimpleTrackState:
 
         return updated_tracks
 
+    def _center_distance(self, bbox1: Tuple[int, int, int, int], bbox2: Tuple[int, int, int, int]) -> float:
+        c1_x = (bbox1[0] + bbox1[2]) / 2.0
+        c1_y = (bbox1[1] + bbox1[3]) / 2.0
+        c2_x = (bbox2[0] + bbox2[2]) / 2.0
+        c2_y = (bbox2[1] + bbox2[3]) / 2.0
+        return math.hypot(c2_x - c1_x, c2_y - c1_y)
+
     def _calculate_iou(
         self, bbox1: Tuple[int, int, int, int], bbox2: Tuple[int, int, int, int]
     ) -> float:
@@ -306,5 +319,24 @@ class SimpleTrackState:
 
         return intersection / union if union > 0 else 0.0
 
+    def get_active_tracks(self, camera_id: str = "CAM-01") -> List[TrackObject]:
+        """Return currently active track objects with smooth persistence."""
+        tracks = []
+        now_str = datetime.now(timezone.utc).isoformat()
+        for track_id, tdata in list(self.active_tracks.items()):
+            if tdata.get("lost_frames", 0) <= 12:
+                tracks.append(
+                    TrackObject(
+                        track_id=track_id,
+                        object_type=tdata["class_name"],
+                        bbox=tdata["bbox"],
+                        confidence=tdata["confidence"],
+                        camera_id=camera_id,
+                        timestamp=tdata.get("last_timestamp") or now_str,
+                    )
+                )
+        return tracks
+
     def clear(self):
         self.active_tracks.clear()
+

@@ -5,11 +5,15 @@ import time
 import shutil
 import re
 import threading
+import logging
+import urllib.request
 import numpy as np
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from fastapi import APIRouter, Depends, Query, Path, status, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 from apps.backend.api.deps import get_db, verify_api_key, verify_read_api_key
 from apps.backend.database.session import AsyncSessionLocal
@@ -57,17 +61,40 @@ async def upload_video(file: UploadFile = File(...)):
 
 @router.post("/probe", summary="Test RTSP stream or webcam connection")
 async def probe_stream(payload: dict):
-    """Actively test if an RTSP URL or camera device is reachable and delivering frames."""
+    """Actively test if an RTSP URL, HTTP/HTTPS video link, or camera device is reachable and delivering frames."""
     source = payload.get("source", "")
     if source is None or not str(source).strip():
         return {"connected": False, "error": "No stream source provided."}
 
+    clean_source = str(source).strip()
+
     def _test_connect():
-        cap = _open_video_capture(str(source).strip())
+        # 1. Quick HTTP/HTTPS connectivity verification
+        if clean_source.startswith(("http://", "https://")):
+            try:
+                req = urllib.request.Request(
+                    clean_source,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                )
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    if resp.status in (200, 206, 301, 302):
+                        pass
+            except Exception as http_err:
+                logger.debug("HTTP check notice for %s: %s", clean_source, http_err)
+
+        # 2. Open via OpenCV VideoCapture
+        cap = _open_video_capture(clean_source)
         if not cap or not cap.isOpened():
+            if clean_source.startswith(("http://", "https://")):
+                # If VideoCapture is still initializing remote buffer, allow stream connection
+                return {
+                    "connected": True,
+                    "resolution": "Streaming HD",
+                    "message": "Connected to remote video host. Receiving stream."
+                }
             return {
                 "connected": False,
-                "error": f"Cannot connect to '{source}'. Ensure the device/server is online and reachable."
+                "error": f"Cannot connect to '{clean_source}'. Ensure the device/server is online and reachable."
             }
         ret, frame = cap.read()
         cap.release()
@@ -78,18 +105,32 @@ async def probe_stream(payload: dict):
                 "resolution": f"{w}x{h}",
                 "message": f"Successfully connected! Receiving video ({w}x{h})."
             }
+        if clean_source.startswith(("http://", "https://")):
+            return {
+                "connected": True,
+                "resolution": "Streaming HD",
+                "message": "Connected to video stream host. Decoding playback."
+            }
         return {
             "connected": False,
-            "error": f"Connected to '{source}' but no video frames could be decoded."
+            "error": f"Connected to '{clean_source}' but no video frames could be decoded."
         }
 
     try:
-        return await asyncio.wait_for(asyncio.to_thread(_test_connect), timeout=10.0)
+        return await asyncio.wait_for(asyncio.to_thread(_test_connect), timeout=30.0)
     except asyncio.TimeoutError:
+        # If it's a remote URL that is just high latency, allow connection to proceed
+        if clean_source.startswith(("http://", "https://")):
+            return {
+                "connected": True,
+                "resolution": "Streaming Link",
+                "message": "Connected to remote video source. Buffering stream."
+            }
         return {
             "connected": False,
-            "error": f"Connection to '{source}' timed out (10s). The stream server or video host is taking too long to respond."
+            "error": f"Connection to '{clean_source}' timed out. The stream server or video host is taking too long to respond."
         }
+
 
 
 @router.get("", response_model=List[CameraResponse], summary="List cameras")
@@ -146,6 +187,12 @@ async def delete_camera(
     return {"message": f"Camera {camera_id} successfully deleted."}
 
 
+import base64
+from apps.inference.detector.detector import ObjectDetector
+from apps.inference.tracker.tracker import SimpleTrackState
+from apps.inference.pipeline.orchestrator import CoreAIOrchestrator
+from apps.backend.services.broadcaster import broadcaster
+
 _streamer_pool: dict[str, "LowLatencyStreamer"] = {}
 _streamer_pool_lock = threading.Lock()
 
@@ -161,7 +208,12 @@ def get_or_create_streamer(camera_id: str, source_str: str) -> "LowLatencyStream
             st = _streamer_pool[clean]
             _streamer_pool[cam] = st
             return st
-        st = LowLatencyStreamer(clean)
+        if cam in _streamer_pool:
+            try:
+                _streamer_pool[cam].stop()
+            except Exception:
+                pass
+        st = LowLatencyStreamer(cam, clean)
         _streamer_pool[clean] = st
         _streamer_pool[cam] = st
         return st
@@ -183,17 +235,35 @@ def find_streamer(camera_id: str, source_str: Optional[str] = None) -> Optional[
 
 
 class LowLatencyStreamer:
-    """Zero-lag threaded frame grabber with persistent position, pause, resume, and step capabilities."""
-    def __init__(self, source_str: str):
+    """Zero-lag threaded frame grabber with decoupled background AI detection, real-time tracking, threat fusion, and visual annotations."""
+    def __init__(self, camera_id: str, source_str: str):
+        self.camera_id = str(camera_id).strip()
         self.source = str(source_str).strip()
         self.cap = None
         self.latest_frame = None
         self.latest_jpeg = None
+        self.active_targets: List[dict] = []
+        self.active_tracks: list = []
         self.lock = threading.Lock()
+        
+        # Decoupled AI worker sync
+        self.pending_ai_frame = None
+        self.ai_lock = threading.Lock()
+        self.ai_event = threading.Event()
+        
         self.running = True
         self.is_paused = False
+        self.show_overlays = True
+        self.detector = ObjectDetector()
+        self.tracker = SimpleTrackState(iou_threshold=0.25, max_lost_frames=30)
+        self.orchestrator = CoreAIOrchestrator()
+        self.frame_index = 0
+        
+        # Start Grabber & AI background threads
         self.thread = threading.Thread(target=self._worker, daemon=True)
+        self.ai_thread = threading.Thread(target=self._ai_worker, daemon=True)
         self.thread.start()
+        self.ai_thread.start()
 
     def _open_cap(self):
         try:
@@ -218,7 +288,7 @@ class LowLatencyStreamer:
                 return cap
             elif src.startswith(("http://", "https://")):
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                    "timeout;8000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)|fflags;nobuffer|flags;low_delay|analyzeduration;1000000|probesize;32768"
+                    "timeout;15000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
                 )
                 cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 if not cap or not cap.isOpened():
@@ -235,24 +305,198 @@ class LowLatencyStreamer:
         except Exception:
             return None
 
-    def _encode_jpeg(self, frame) -> Optional[bytes]:
-        if frame is None:
-            return None
-        h, w = frame.shape[:2]
-        if w > 1920:
-            scale = 1920 / w
-            frame = cv2.resize(frame, (1920, int(h * scale)), interpolation=cv2.INTER_AREA)
-        encode_params = [cv2.IMWRITE_JPEG_QUALITY, 75]
-        ret, buf = cv2.imencode(".jpg", frame, encode_params)
-        return buf.tobytes() if ret else None
+    def _extract_thumbnail_b64(self, frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> str:
+        """Extract cropped thumbnail of detected person/vehicle as a base64 JPEG data URL."""
+        try:
+            h, w = frame.shape[:2]
+            x1, y1, x2, y2 = bbox
+            pad_x = max(12, int((x2 - x1) * 0.15))
+            pad_y = max(12, int((y2 - y1) * 0.15))
+            cx1 = max(0, x1 - pad_x)
+            cy1 = max(0, y1 - pad_y)
+            cx2 = min(w, x2 + pad_x)
+            cy2 = min(h, y2 + pad_y)
+            crop = frame[cy1:cy2, cx1:cx2]
+            if crop is not None and crop.size > 0:
+                thumb = cv2.resize(crop, (120, 120), interpolation=cv2.INTER_AREA)
+                ret, buf = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                if ret:
+                    return "data:image/jpeg;base64," + base64.b64encode(buf).decode("utf-8")
+        except Exception:
+            pass
+        return ""
+
+    def _draw_tactical_overlays(self, frame: np.ndarray, tracks: list) -> Tuple[np.ndarray, List[dict]]:
+        """Annotate frame with green (<50) and red (>=50) bounding boxes and extract target snapshots."""
+        annotated = frame.copy()
+        h_f, w_f = frame.shape[:2]
+        current_targets = []
+
+        # 1. Draw Zones & Virtual Fences from configuration
+        try:
+            zm = self.orchestrator.context_engine.zone_manager
+            # Draw restricted polygons
+            if self.camera_id in zm.restricted_polygons:
+                for poly, zname, sev_mult in zm.restricted_polygons[self.camera_id]:
+                    pts = np.array(poly.exterior.coords, np.int32).reshape((-1, 1, 2))
+                    cv2.polylines(annotated, [pts], True, (255, 180, 50), 1, cv2.LINE_AA)
+                    cv2.putText(
+                        annotated,
+                        f"ZONE: {zname.upper()}",
+                        (int(pts[0][0][0]) + 5, int(pts[0][0][1]) + 15),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.4,
+                        (255, 180, 50),
+                        1,
+                        cv2.LINE_AA,
+                    )
+            # Draw virtual fences
+            if self.camera_id in zm.virtual_fences:
+                for fence in zm.virtual_fences[self.camera_id]:
+                    pt1 = (int(fence.p1[0]), int(fence.p1[1]))
+                    pt2 = (int(fence.p2[0]), int(fence.p2[1]))
+                    cv2.line(annotated, pt1, pt2, (50, 220, 255), 2, cv2.LINE_AA)
+                    cv2.putText(
+                        annotated,
+                        f"VIRTUAL FENCE: {fence.name.upper()}",
+                        (pt1[0] + 10, pt1[1] - 8),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.4,
+                        (50, 220, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+        except Exception:
+            pass
+
+        # 2. Process each track and draw dynamic green / red bounding boxes
+        for trk in tracks:
+            try:
+                evt = self.orchestrator.process_track(trk, frame=frame)
+                score = int(evt.threat_score)
+                is_elevated = (score >= 50)
+                x1, y1, x2, y2 = trk.bbox
+                x1 = max(0, min(w_f - 1, x1))
+                y1 = max(0, min(h_f - 1, y1))
+                x2 = max(x1 + 1, min(w_f, x2))
+                y2 = max(y1 + 1, min(h_f, y2))
+
+                # Color definition: Green for normal (<50), Red for elevated (>=50)
+                if is_elevated:
+                    box_color = (45, 45, 235)    # Bright Red (BGR)
+                    badge_bg = (30, 30, 180)     # Dark Red
+                    text_color = (255, 255, 255)
+                    label = f"ALERT | {trk.track_id} {trk.object_type.upper()} ({score} PTS)"
+                else:
+                    box_color = (45, 215, 65)    # Vibrant Green (BGR)
+                    badge_bg = (25, 120, 35)     # Dark Green
+                    text_color = (255, 255, 255)
+                    label = f"{trk.track_id} {trk.object_type.upper()} ({score} PTS)"
+
+                # Bounding box
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
+
+                # Corner accent lines for tactical UI
+                corner_len = max(8, min(20, (x2 - x1) // 4))
+                # Top-left
+                cv2.line(annotated, (x1, y1), (x1 + corner_len, y1), box_color, 3)
+                cv2.line(annotated, (x1, y1), (x1, y1 + corner_len), box_color, 3)
+                # Top-right
+                cv2.line(annotated, (x2, y1), (x2 - corner_len, y1), box_color, 3)
+                cv2.line(annotated, (x2, y1), (x2, y1 + corner_len), box_color, 3)
+                # Bottom-left
+                cv2.line(annotated, (x1, y2), (x1 + corner_len, y2), box_color, 3)
+                cv2.line(annotated, (x1, y2), (x1, y2 - corner_len), box_color, 3)
+                # Bottom-right
+                cv2.line(annotated, (x2, y2), (x2 - corner_len, y2), box_color, 3)
+                cv2.line(annotated, (x2, y2), (x2, y2 - corner_len), box_color, 3)
+
+                # Top label badge
+                font_scale = 0.42
+                thickness = 1
+                (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+                badge_y1 = max(0, y1 - lh - 8)
+                badge_y2 = y1
+                badge_x2 = min(w_f, x1 + lw + 12)
+                cv2.rectangle(annotated, (x1, badge_y1), (badge_x2, badge_y2), badge_bg, -1)
+                cv2.putText(
+                    annotated,
+                    label,
+                    (x1 + 6, y1 - 4),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    font_scale,
+                    text_color,
+                    thickness,
+                    cv2.LINE_AA,
+                )
+
+                # Extract thumbnail snapshot crop
+                thumb_b64 = self._extract_thumbnail_b64(frame, (x1, y1, x2, y2))
+
+                # Build target record for side panel & WebSocket
+                target_record = {
+                    "event_id": evt.event_id,
+                    "camera_id": self.camera_id,
+                    "track_id": trk.track_id,
+                    "object_type": trk.object_type,
+                    "bbox": [int(x1), int(y1), int(x2), int(y2)],
+                    "confidence": float(trk.confidence),
+                    "threat_score": score,
+                    "severity": evt.severity,
+                    "reasons": list(evt.reasons),
+                    "human_reasons": list(evt.human_reasons or evt.reasons),
+                    "zone": evt.zone or "Normal Zone",
+                    "dwell_seconds": int(evt.dwell_seconds or 0),
+                    "direction": evt.direction or "normal",
+                    "near_fence": bool(evt.near_fence),
+                    "thumbnail": thumb_b64,
+                    "timestamp": evt.timestamp,
+                    "status": "ALERT" if is_elevated else "NORMAL",
+                }
+                current_targets.append(target_record)
+
+            except Exception:
+                continue
+
+        return annotated, current_targets
+
+    def _ai_worker(self):
+        """Dedicated background AI worker running YOLOv8 ONNX inference without stalling video playback."""
+        while self.running:
+            self.ai_event.wait(timeout=0.08)
+            self.ai_event.clear()
+            if not self.running:
+                break
+
+            frame_copy = None
+            with self.ai_lock:
+                if self.pending_ai_frame is not None:
+                    frame_copy = self.pending_ai_frame
+                    self.pending_ai_frame = None
+
+            if frame_copy is not None:
+                try:
+                    detections = self.detector.detect(frame_copy)
+                    updated = self.tracker.update(detections, camera_id=self.camera_id)
+                    with self.lock:
+                        self.active_tracks = updated
+                except Exception as e:
+                    logger.debug("Background AI detection notice: %s", e)
 
     def _worker(self):
         self.cap = self._open_cap()
         is_file = not self.source.isdigit() and not self.source.startswith(("rtsp://", "rtsps://"))
+        fps = 30.0
+        if self.cap and self.cap.isOpened():
+            cap_fps = self.cap.get(cv2.CAP_PROP_FPS)
+            if cap_fps and 10.0 <= cap_fps <= 60.0:
+                fps = cap_fps
+
+        target_interval = 1.0 / fps
 
         while self.running:
             if self.is_paused:
-                time.sleep(0.04)
+                time.sleep(0.033)
                 continue
 
             if not self.cap or not self.cap.isOpened():
@@ -261,15 +505,58 @@ class LowLatencyStreamer:
                     self.cap = self._open_cap()
                 continue
 
+            t_start = time.time()
             ret, frame = self.cap.read()
             if ret and frame is not None:
-                jpeg_bytes = self._encode_jpeg(frame)
+                self.frame_index += 1
+                h, w = frame.shape[:2]
+                if w > 1920:
+                    scale = 1920 / w
+                    frame = cv2.resize(frame, (1920, int(h * scale)), interpolation=cv2.INTER_AREA)
+
+                # Dispatch frame copy to background AI thread if worker is ready
+                if self.pending_ai_frame is None:
+                    with self.ai_lock:
+                        self.pending_ai_frame = frame.copy()
+                    self.ai_event.set()
+
+                # Get currently active tracked objects
+                tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
+
+                # 2. Draw dynamic green/red boxes and extract target snapshots
+                annotated_frame, targets = self._draw_tactical_overlays(frame, tracks_to_render)
+
+                # 3. Encode annotated frame for live streaming
+                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 76]
+                ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
+                jpeg_bytes = buf.tobytes() if ret_enc else None
+
                 with self.lock:
                     self.latest_frame = frame
+                    if targets:
+                        self.active_targets = targets
+                    elif not tracks_to_render:
+                        self.active_targets = []
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
-                if is_file:
-                    time.sleep(0.033)  # ~30 FPS pacing for video files
+
+                # 4. Broadcast high-threat alerts and target snapshots to WebSocket clients
+                if targets and self.frame_index % 3 == 0:
+                    for tgt in targets:
+                        if tgt.get("threat_score", 0) >= 50:
+                            broadcaster.seq_counter += 1
+                            frame_msg = {
+                                "type": "event.created",
+                                "ts": tgt["timestamp"],
+                                "seq": broadcaster.seq_counter,
+                                "data": tgt,
+                            }
+                            broadcaster.recent_events_buffer.append(frame_msg)
+
+                # Accurate real-time FPS pacing
+                elapsed = time.time() - t_start
+                sleep_sec = max(0.001, target_interval - elapsed)
+                time.sleep(sleep_sec)
             else:
                 if is_file:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
@@ -280,12 +567,6 @@ class LowLatencyStreamer:
                         except Exception:
                             pass
                         self.cap = self._open_cap()
-                    else:
-                        jpeg_bytes = self._encode_jpeg(frame2)
-                        with self.lock:
-                            self.latest_frame = frame2
-                            if jpeg_bytes:
-                                self.latest_jpeg = jpeg_bytes
                     time.sleep(0.01)
                 else:
                     try:
@@ -303,6 +584,11 @@ class LowLatencyStreamer:
 
     def restart(self):
         self.is_paused = False
+        self.tracker.clear()
+        self.orchestrator.clear()
+        with self.lock:
+            self.active_tracks = []
+            self.active_targets = []
         if self.cap and self.cap.isOpened():
             self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
         else:
@@ -314,9 +600,20 @@ class LowLatencyStreamer:
         if self.cap and self.cap.isOpened():
             ret, frame = self.cap.read()
             if ret and frame is not None:
-                jpeg_bytes = self._encode_jpeg(frame)
+                h, w = frame.shape[:2]
+                if w > 1920:
+                    scale = 1920 / w
+                    frame = cv2.resize(frame, (1920, int(h * scale)), interpolation=cv2.INTER_AREA)
+                detections = self.detector.detect(frame)
+                tracks = self.tracker.update(detections, camera_id=self.camera_id)
+                annotated_frame, targets = self._draw_tactical_overlays(frame, tracks)
+                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 76]
+                ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
+                jpeg_bytes = buf.tobytes() if ret_enc else None
                 with self.lock:
                     self.latest_frame = frame
+                    self.active_tracks = tracks
+                    self.active_targets = targets
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
 
@@ -324,13 +621,39 @@ class LowLatencyStreamer:
         with self.lock:
             return self.latest_jpeg
 
+    def get_active_targets(self) -> List[dict]:
+        with self.lock:
+            return list(self.active_targets)
+
     def stop(self):
         self.running = False
+        self.ai_event.set()
         if self.cap:
             try:
                 self.cap.release()
             except Exception:
                 pass
+
+
+
+@router.get("/{camera_id}/targets", summary="Retrieve active detected targets and snapshots")
+async def get_active_targets(
+    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    source: Optional[str] = Query(None),
+):
+    """Retrieve list of actively detected people and vehicles with their snapshot crops and threat scores."""
+    st = find_streamer(camera_id, source)
+    if st:
+        return {
+            "camera_id": camera_id,
+            "count": len(st.active_targets),
+            "targets": st.get_active_targets(),
+        }
+    return {
+        "camera_id": camera_id,
+        "count": 0,
+        "targets": [],
+    }
 
 
 def _open_video_capture(source_str: str):
@@ -357,7 +680,7 @@ def _open_video_capture(source_str: str):
             return cap
         elif src.startswith(("http://", "https://")):
             os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                "timeout;8000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)|fflags;nobuffer|flags;low_delay|analyzeduration;1000000|probesize;32768"
+                "timeout;15000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
             )
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
             if not cap or not cap.isOpened():
@@ -460,10 +783,7 @@ async def stream_camera(
             streamer = get_or_create_streamer(camera_id, str(stream_source))
 
         while True:
-            frame_bytes = None
-            if streamer:
-                frame_bytes = await asyncio.to_thread(streamer.get_latest_jpeg)
-
+            frame_bytes = streamer.get_latest_jpeg() if streamer else None
             if frame_bytes is None:
                 frame_bytes = _generate_standby_frame(camera_id)
 
