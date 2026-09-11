@@ -172,8 +172,9 @@ class MovementEngine:
 
         delta_dist = curr_dist - early_dist
         
-        # A decrease in distance indicates moving toward fence if in actionable vicinity (<= 150px)
-        if delta_dist < -3.0 and curr_dist <= 150.0:
+        # A decrease in distance indicates moving toward fence only when in actionable perimeter vicinity
+        proximity_limit = max(80.0, fence.proximity_threshold_pixels * 1.4)
+        if delta_dist < -3.0 and curr_dist <= proximity_limit:
             return DirectionState.TOWARD_FENCE
         elif delta_dist > 3.0:
             return DirectionState.AWAY_FROM_FENCE

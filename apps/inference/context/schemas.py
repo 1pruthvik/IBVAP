@@ -82,6 +82,9 @@ class ContextAnalysisResult(BaseModel):
     movement_state: MovementState = MovementState.UNKNOWN
     direction: DirectionState = DirectionState.UNKNOWN
     speed_pixels_per_sec: float = 0.0
+    is_running: bool = False
+    is_stealth_crawling: bool = False
+    is_fence_crossed: bool = False
     
     # Dwell / Loitering context
     is_loitering: bool = False

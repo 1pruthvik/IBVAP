@@ -206,7 +206,7 @@ ByteTracker = ByteTrackTracker
 class SimpleTrackState:
     """Maintains active track states, persistent IDs across moving frames, and immediate expiry on exit."""
 
-    def __init__(self, iou_threshold: float = 0.10, max_lost_frames: int = 1, min_hits: int = 2):
+    def __init__(self, iou_threshold: float = 0.12, max_lost_frames: int = 25, min_hits: int = 1):
         self.iou_threshold = iou_threshold
         self.max_lost_frames = max_lost_frames
         self.min_hits = min_hits
@@ -258,7 +258,7 @@ class SimpleTrackState:
             tw = max(1, t_bbox[2] - t_bbox[0])
             th = max(1, t_bbox[3] - t_bbox[1])
             diag = math.hypot(tw, th)
-            max_search_dist = max(diag * 3.0, 140.0)
+            max_search_dist = max(diag * 3.5, 160.0)
 
             for i, det in enumerate(detections):
                 if i in matched_det_indices:
@@ -294,20 +294,20 @@ class SimpleTrackState:
                 matched_track_ids.add(track_id)
                 det = detections[best_idx]
 
-                # Calculate velocity
+                # Calculate velocity with exponential smoothing
                 curr_cx = (det.bbox[0] + det.bbox[2]) / 2.0
                 curr_cy = (det.bbox[1] + det.bbox[3]) / 2.0
                 prev_cx = (t_bbox[0] + t_bbox[2]) / 2.0
                 prev_cy = (t_bbox[1] + t_bbox[3]) / 2.0
-                new_vx = 0.6 * (curr_cx - prev_cx) + 0.4 * vx
-                new_vy = 0.6 * (curr_cy - prev_cy) + 0.4 * vy
+                new_vx = 0.5 * (curr_cx - prev_cx) + 0.5 * vx
+                new_vy = 0.5 * (curr_cy - prev_cy) + 0.5 * vy
 
                 # Smooth bounding box update to prevent jitter while following moving vehicle
                 smooth_bbox = (
-                    int(0.85 * det.bbox[0] + 0.15 * t_bbox[0]),
-                    int(0.85 * det.bbox[1] + 0.15 * t_bbox[1]),
-                    int(0.85 * det.bbox[2] + 0.15 * t_bbox[2]),
-                    int(0.85 * det.bbox[3] + 0.15 * t_bbox[3]),
+                    int(0.80 * det.bbox[0] + 0.20 * t_bbox[0]),
+                    int(0.80 * det.bbox[1] + 0.20 * t_bbox[1]),
+                    int(0.80 * det.bbox[2] + 0.20 * t_bbox[2]),
+                    int(0.80 * det.bbox[3] + 0.20 * t_bbox[3]),
                 )
 
                 tdata["bbox"] = smooth_bbox
@@ -322,7 +322,7 @@ class SimpleTrackState:
                     updated_tracks.append(
                         TrackObject(
                             track_id=track_id,
-                            object_type=det.class_name,
+                            object_type=tdata["class_name"],
                             bbox=smooth_bbox,
                             confidence=det.confidence,
                             camera_id=camera_id,
@@ -331,7 +331,27 @@ class SimpleTrackState:
                     )
             else:
                 tdata["lost_frames"] += 1
-                if tdata["lost_frames"] > self.max_lost_frames:
+                if tdata["lost_frames"] <= self.max_lost_frames:
+                    # Coast forward using estimated velocity so bbox smoothly tracks object
+                    coasted_bbox = (
+                        int(t_bbox[0] + vx),
+                        int(t_bbox[1] + vy),
+                        int(t_bbox[2] + vx),
+                        int(t_bbox[3] + vy),
+                    )
+                    tdata["bbox"] = coasted_bbox
+                    if tdata.get("hit_count", 1) >= self.min_hits and tdata["lost_frames"] <= 8:
+                        updated_tracks.append(
+                            TrackObject(
+                                track_id=track_id,
+                                object_type=tdata["class_name"],
+                                bbox=coasted_bbox,
+                                confidence=max(0.3, tdata.get("confidence", 0.8) * 0.95),
+                                camera_id=camera_id,
+                                timestamp=timestamp_str,
+                            )
+                        )
+                else:
                     self.active_tracks.pop(track_id, None)
 
         # 2. Spawn new tracks only for genuinely new detections not near any active track
@@ -340,7 +360,7 @@ class SimpleTrackState:
                 # Check proximity against existing active tracks to prevent spawning duplicate boxes
                 is_duplicate = False
                 for t_id, t_info in self.active_tracks.items():
-                    if self._calculate_iou(det.bbox, t_info["bbox"]) > 0.25:
+                    if self._calculate_iou(det.bbox, t_info["bbox"]) > 0.20:
                         is_duplicate = True
                         break
                 if is_duplicate:
@@ -438,8 +458,8 @@ class SimpleTrackState:
         tracks = []
         now_str = datetime.now(timezone.utc).isoformat()
         for track_id, tdata in list(self.active_tracks.items()):
-            # Only render tracks actively confirmed across min_hits and visible currently
-            if tdata.get("lost_frames", 0) == 0 and tdata.get("hit_count", 1) >= self.min_hits:
+            # Only render tracks actively confirmed and within allowable lost frame threshold
+            if tdata.get("lost_frames", 0) <= 8 and tdata.get("hit_count", 1) >= self.min_hits:
                 tracks.append(
                     TrackObject(
                         track_id=track_id,

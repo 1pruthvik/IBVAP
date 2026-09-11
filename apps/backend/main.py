@@ -33,6 +33,11 @@ logger = get_logger(__name__)
 async def lifespan(app: FastAPI):
     """Application lifespan context manager handling startup and shutdown background tasks."""
     logger.info("ibvap_backend_starting_up", version=settings.VERSION, env=settings.ENVIRONMENT)
+    try:
+        from apps.backend.services.broadcaster import broadcaster
+        broadcaster.loop = asyncio.get_running_loop()
+    except Exception:
+        pass
 
     # Initialize tables if necessary (e.g. SQLite test fallback or fresh install)
     try:

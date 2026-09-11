@@ -112,6 +112,37 @@ class ContextEngine:
             movement_state=mov_state,
         )
 
+        # 7. Action & Posture Intelligence (Running, Stealth Crawling, Fence Crossing)
+        # Real running/sprint is > 110 px/sec in standard HD video (normal walking is 35-70 px/sec)
+        is_running = (speed_px >= 110.0)
+        x1, y1, x2, y2 = bbox
+        bw = max(1.0, float(x2 - x1))
+        bh = max(1.0, float(y2 - y1))
+        aspect_ratio = bw / bh
+        is_stealth = (object_type.lower() == "person" and aspect_ratio >= 1.25 and bh < 120.0)
+
+        # Check virtual fence crossing on actual line segment
+        fence_crossed = False
+        if closest_fence is not None and len(history) >= 2:
+            p_prev = history[0].foot_point
+            p_now = history[-1].foot_point
+            (fx1, fy1), (fx2, fy2) = closest_fence.line
+            min_fx, max_fx = min(fx1, fx2) - 40.0, max(fx1, fx2) + 40.0
+            min_fy, max_fy = min(fy1, fy2) - 40.0, max(fy1, fy2) + 40.0
+
+            in_bounds = (
+                min_fx <= p_now[0] <= max_fx and
+                min_fy <= max(p_prev[1], p_now[1]) and
+                max_fy >= min(p_prev[1], p_now[1])
+            )
+            def ccw(A, B, C):
+                return (C[1] - A[1]) * (B[0] - A[0]) > (B[1] - A[1]) * (C[0] - A[0])
+
+            crossed = (ccw(p_prev, (fx1, fy1), (fx2, fy2)) != ccw(p_now, (fx1, fy1), (fx2, fy2))) and (
+                ccw(p_prev, p_now, (fx1, fy1)) != ccw(p_prev, p_now, (fx2, fy2))
+            )
+            fence_crossed = crossed and in_bounds
+
         return ContextAnalysisResult(
             camera_id=camera_id,
             track_id=track_id,
@@ -127,6 +158,9 @@ class ContextEngine:
             movement_state=mov_state,
             direction=dir_state,
             speed_pixels_per_sec=speed_px,
+            is_running=is_running,
+            is_stealth_crawling=is_stealth,
+            is_fence_crossed=fence_crossed,
             is_loitering=is_loitering,
             dwell_seconds=dwell_sec,
             near_fence=is_near_fence,

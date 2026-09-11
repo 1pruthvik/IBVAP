@@ -7,10 +7,20 @@ REASON_LABELS: Dict[str, str] = {
     "restricted_zone": "Restricted-zone entry",
     "night_movement": "Night movement",
     "toward_fence": "Movement toward virtual fence",
+    "away_from_fence": "Moving away from perimeter (de-escalated)",
     "loitering": "Loitering detected",
+    "sudden_acceleration": "Running / sudden acceleration",
+    "stealth_crawling": "Low-profile crawling / stealth posture",
+    "virtual_fence_crossing": "Virtual fence line crossed",
+    "time_to_fence_critical": "Critical breach trajectory (TTF <= 15s)",
+    "time_to_fence_warning": "Approaching perimeter (TTF <= 30s)",
+    "critical_ttf": "Immediate perimeter breach trajectory",
     "cross_camera_confirmation": "Cross-camera supporting evidence",
     "near_virtual_fence": "Near virtual fence",
-    "critical_ttf": "Immediate perimeter breach trajectory",
+    "unauthorized_vehicle": "Unauthorized vehicle detected",
+    "blacklisted_plate": "Blacklisted vehicle license plate",
+    "whitelisted_patrol": "Authorized security patrol (dampened)",
+    "group_cluster": "Coordinated group formation",
 }
 
 

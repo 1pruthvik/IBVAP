@@ -170,4 +170,21 @@ class Broadcaster:
                     break
 
 
+    def broadcast_sync(self, msg_type: str, data: Any):
+        """Thread-safe synchronous broadcast helper for background OpenCV / Streamer threads."""
+        try:
+            loop = getattr(self, "loop", None)
+            if loop and loop.is_running():
+                asyncio.run_coroutine_threadsafe(self.broadcast(msg_type, data), loop)
+            else:
+                try:
+                    cur_loop = asyncio.get_event_loop()
+                    if cur_loop.is_running():
+                        asyncio.run_coroutine_threadsafe(self.broadcast(msg_type, data), cur_loop)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+
 broadcaster = Broadcaster()

@@ -42,8 +42,14 @@ class WebSocketClient {
             return;
           }
 
+          // Handle real-time targets.update frame
+          if (raw.type === 'targets.update' && raw.data) {
+            this.handlers.forEach((handler) => handler(raw.data));
+            return;
+          }
+
           const event: ThreatEvent = raw.data && typeof raw.data === 'object' ? raw.data : raw;
-          if (event && (event.camera_id || event.event_id || event.track_id)) {
+          if (event && (event.camera_id || event.event_id || event.track_id || (event as any).targets)) {
             this.handlers.forEach((handler) => handler(event));
           }
         } catch (e) {

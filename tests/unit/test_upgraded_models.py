@@ -46,6 +46,11 @@ def test_yolo11_detector_real_inference():
 
 def test_osnet_reid_real_embedding():
     """Verify OSNet person Re-ID model extracts real 512-dim unit-normalized embeddings."""
+    try:
+        import torch
+    except ImportError:
+        pytest.skip("PyTorch not installed in environment")
+
     weights_path = os.path.join("models", "reid", "osnet_x0_25_msmt17.pth")
     if not os.path.exists(weights_path):
         pytest.skip("OSNet x0.25 weights not found in models/reid")

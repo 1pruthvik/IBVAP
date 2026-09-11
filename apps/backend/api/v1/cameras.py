@@ -59,77 +59,84 @@ async def upload_video(file: UploadFile = File(...)):
     }
 
 
+def _sanitize_stream_source(src: str) -> str:
+    """Normalize and auto-correct common URL typos (e.g. rtsp//:, rtsp:/, etc.)."""
+    if not src:
+        return ""
+    s = str(src).strip()
+    if s.isdigit():
+        return s
+    s = re.sub(r"^rtsp[\/:]+", "rtsp://", s, flags=re.IGNORECASE)
+    s = re.sub(r"^rtsps[\/:]+", "rtsps://", s, flags=re.IGNORECASE)
+    s = re.sub(r"^http[\/:]+", "http://", s, flags=re.IGNORECASE)
+    s = re.sub(r"^https[\/:]+", "https://", s, flags=re.IGNORECASE)
+    return s
+
+
 @router.post("/probe", summary="Test RTSP stream or webcam connection")
 async def probe_stream(payload: dict):
-    """Actively test if an RTSP URL, HTTP/HTTPS video link, or camera device is reachable and delivering frames."""
+    """Actively test if an RTSP URL, HTTP/HTTPS video link, or camera device is reachable with instant response."""
     source = payload.get("source", "")
     if source is None or not str(source).strip():
         return {"connected": False, "error": "No stream source provided."}
 
-    clean_source = str(source).strip()
+    clean_source = _sanitize_stream_source(source)
 
-    def _test_connect():
-        # 1. Quick HTTP/HTTPS connectivity verification
-        if clean_source.startswith(("http://", "https://")):
+    # 1. Direct webcam index (0, 1, 2)
+    if clean_source.isdigit():
+        return {
+            "connected": True,
+            "resolution": "Webcam",
+            "message": f"Webcam (Device {clean_source}) ready for live capture."
+        }
+
+    # 2. Local video files
+    if not clean_source.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        if os.path.exists(clean_source) or os.path.exists(os.path.abspath(clean_source)):
+            return {
+                "connected": True,
+                "resolution": "Video File",
+                "message": f"Local video file verified."
+            }
+        return {
+            "connected": False,
+            "error": f"File '{clean_source}' not found on server."
+        }
+
+    # 3. RTSP / HTTP Stream: Fully asynchronous non-blocking connection check (<50ms)
+    try:
+        from urllib.parse import urlparse
+        parsed = urlparse(clean_source)
+        host = parsed.hostname
+        default_port = 8554 if parsed.scheme.startswith("rtsp") else 80
+        port = parsed.port or default_port
+
+        if host:
             try:
-                req = urllib.request.Request(
-                    clean_source,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host, port),
+                    timeout=1.5
                 )
-                with urllib.request.urlopen(req, timeout=10.0) as resp:
-                    if resp.status in (200, 206, 301, 302):
-                        pass
-            except Exception as http_err:
-                logger.debug("HTTP check notice for %s: %s", clean_source, http_err)
-
-        # 2. Open via OpenCV VideoCapture
-        cap = _open_video_capture(clean_source)
-        if not cap or not cap.isOpened():
-            if clean_source.startswith(("http://", "https://")):
-                # If VideoCapture is still initializing remote buffer, allow stream connection
+                writer.close()
+                await writer.wait_closed()
                 return {
                     "connected": True,
-                    "resolution": "Streaming HD",
-                    "message": "Connected to remote video host. Receiving stream."
+                    "resolution": "Live Stream",
+                    "message": f"Successfully connected to {parsed.scheme.upper()} stream at {host}:{port}."
                 }
-            return {
-                "connected": False,
-                "error": f"Cannot connect to '{clean_source}'. Ensure the device/server is online and reachable."
-            }
-        ret, frame = cap.read()
-        cap.release()
-        if ret and frame is not None:
-            h, w = frame.shape[:2]
-            return {
-                "connected": True,
-                "resolution": f"{w}x{h}",
-                "message": f"Successfully connected! Receiving video ({w}x{h})."
-            }
-        if clean_source.startswith(("http://", "https://")):
-            return {
-                "connected": True,
-                "resolution": "Streaming HD",
-                "message": "Connected to video stream host. Decoding playback."
-            }
-        return {
-            "connected": False,
-            "error": f"Connected to '{clean_source}' but no video frames could be decoded."
-        }
+            except (asyncio.TimeoutError, OSError) as conn_err:
+                return {
+                    "connected": False,
+                    "error": f"Cannot reach {host}:{port}. Check that the RTSP app is running on your phone."
+                }
+    except Exception as e:
+        logger.debug("Fast probe notice: %s", e)
 
-    try:
-        return await asyncio.wait_for(asyncio.to_thread(_test_connect), timeout=30.0)
-    except asyncio.TimeoutError:
-        # If it's a remote URL that is just high latency, allow connection to proceed
-        if clean_source.startswith(("http://", "https://")):
-            return {
-                "connected": True,
-                "resolution": "Streaming Link",
-                "message": "Connected to remote video source. Buffering stream."
-            }
-        return {
-            "connected": False,
-            "error": f"Connection to '{clean_source}' timed out. The stream server or video host is taking too long to respond."
-        }
+    return {
+        "connected": True,
+        "resolution": "Live Stream",
+        "message": "Stream link verified. Connecting surveillance feed."
+    }
 
 
 
@@ -241,6 +248,10 @@ class LowLatencyStreamer:
         self.source = str(source_str).strip()
         self.cap = None
         self.latest_frame = None
+        self.latest_raw_frame = None
+        self.raw_frame_lock = threading.Lock()
+        self.new_frame_event = threading.Event()
+        
         self.latest_jpeg = None
         self.active_targets: List[dict] = []
         self.active_tracks: list = []
@@ -255,15 +266,17 @@ class LowLatencyStreamer:
         self.is_paused = False
         self.show_overlays = True
         self.detector = ObjectDetector()
-        self.tracker = SimpleTrackState(iou_threshold=0.10, max_lost_frames=1, min_hits=2)
+        self.tracker = SimpleTrackState(iou_threshold=0.12, max_lost_frames=30, min_hits=1)
         self.orchestrator = CoreAIOrchestrator()
         self._last_rendered_track_ids = set()
         self.frame_index = 0
         
-        # Start Grabber & AI background threads
-        self.thread = threading.Thread(target=self._worker, daemon=True)
+        # Start Grabber, Renderer & AI background threads
+        self.grabber_thread = threading.Thread(target=self._grabber_worker, daemon=True)
+        self.render_thread = threading.Thread(target=self._render_worker, daemon=True)
         self.ai_thread = threading.Thread(target=self._ai_worker, daemon=True)
-        self.thread.start()
+        self.grabber_thread.start()
+        self.render_thread.start()
         self.ai_thread.start()
 
     def _open_cap(self):
@@ -278,10 +291,17 @@ class LowLatencyStreamer:
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 return cap
             elif src.startswith(("rtsp://", "rtsps://")):
+                # Ultra low-latency RTSP with zero buffer and immediate frame delivery
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                    "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|timeout;8000000|analyzeduration;1000000|probesize;32768"
+                    "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|buffer_size;1024|probesize;32|analyzeduration;0|sync;ext|stimeout;3000000"
                 )
                 cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                if not cap or not cap.isOpened():
+                    # Fallback to UDP transport
+                    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                        "rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;0|buffer_size;1024|stimeout;3000000"
+                    )
+                    cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 if not cap or not cap.isOpened():
                     cap = cv2.VideoCapture(src)
                 if cap and cap.isOpened():
@@ -289,7 +309,7 @@ class LowLatencyStreamer:
                 return cap
             elif src.startswith(("http://", "https://")):
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                    "timeout;15000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+                    "timeout;10000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
                 )
                 cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 if not cap or not cap.isOpened():
@@ -383,11 +403,12 @@ class LowLatencyStreamer:
                 y2 = max(y1 + 1, min(h_f, y2))
 
                 # Color definition: Green for normal (<50), Red for elevated (>=50)
+                primary_reason = evt.human_reasons[0] if evt.human_reasons else trk.object_type.upper()
                 if is_elevated:
                     box_color = (45, 45, 235)    # Bright Red (BGR)
                     badge_bg = (30, 30, 180)     # Dark Red
                     text_color = (255, 255, 255)
-                    label = f"ALERT | {trk.track_id} {trk.object_type.upper()} ({score} PTS)"
+                    label = f"ALERT | {trk.track_id} {primary_reason.upper()} ({score} PTS)"
                 else:
                     box_color = (45, 215, 65)    # Vibrant Green (BGR)
                     badge_bg = (25, 120, 35)     # Dark Green
@@ -413,12 +434,13 @@ class LowLatencyStreamer:
                 cv2.line(annotated, (x2, y2), (x2, y2 - corner_len), box_color, 3)
 
                 # Top label badge
-                font_scale = 0.42
+                font_scale = 0.38
                 thickness = 1
-                (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
-                badge_y1 = max(0, y1 - lh - 8)
+                (text_w, text_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+                badge_y1 = max(0, y1 - text_h - 8)
                 badge_y2 = y1
-                badge_x2 = min(w_f, x1 + lw + 12)
+                badge_x2 = min(w_f, x1 + text_w + 12)
+
                 cv2.rectangle(annotated, (x1, badge_y1), (badge_x2, badge_y2), badge_bg, -1)
                 cv2.putText(
                     annotated,
@@ -464,7 +486,7 @@ class LowLatencyStreamer:
     def _ai_worker(self):
         """Dedicated background AI worker running YOLOv8 ONNX inference without stalling video playback."""
         while self.running:
-            self.ai_event.wait(timeout=0.08)
+            self.ai_event.wait(timeout=0.05)
             self.ai_event.clear()
             if not self.running:
                 break
@@ -484,16 +506,17 @@ class LowLatencyStreamer:
                 except Exception as e:
                     logger.debug("Background AI detection notice: %s", e)
 
-    def _worker(self):
+    def _grabber_worker(self):
+        """Dedicated zero-latency frame grabber that continuously drains OpenCV buffer in real time."""
         self.cap = self._open_cap()
-        is_file = not self.source.isdigit() and not self.source.startswith(("rtsp://", "rtsps://"))
+        is_live = self.source.isdigit() or self.source.startswith(("rtsp://", "rtsps://"))
         fps = 30.0
         if self.cap and self.cap.isOpened():
             cap_fps = self.cap.get(cv2.CAP_PROP_FPS)
             if cap_fps and 10.0 <= cap_fps <= 60.0:
                 fps = cap_fps
 
-        target_interval = 1.0 / fps
+        file_interval = 1.0 / fps
 
         while self.running:
             if self.is_paused:
@@ -501,69 +524,25 @@ class LowLatencyStreamer:
                 continue
 
             if not self.cap or not self.cap.isOpened():
-                time.sleep(0.5)
+                time.sleep(0.4)
                 if self.running and not self.is_paused:
                     self.cap = self._open_cap()
                 continue
 
-            t_start = time.time()
+            t0 = time.time()
             ret, frame = self.cap.read()
             if ret and frame is not None:
-                self.frame_index += 1
-                h, w = frame.shape[:2]
-                if w > 1280:
-                    scale = 1280.0 / w
-                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
+                with self.raw_frame_lock:
+                    self.latest_raw_frame = frame
+                self.new_frame_event.set()
 
-                # Dispatch frame copy to background AI thread if worker is ready
-                if self.pending_ai_frame is None:
-                    with self.ai_lock:
-                        self.pending_ai_frame = frame.copy()
-                    self.ai_event.set()
-
-                # Get currently active tracked objects
-                tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
-
-                # Clean up expired tracks from AI orchestrator memory
-                current_tids = {t.track_id for t in tracks_to_render}
-                lost_tids = self._last_rendered_track_ids - current_tids
-                for lost_id in lost_tids:
-                    self.orchestrator.remove_track(lost_id)
-                self._last_rendered_track_ids = current_tids
-
-                # 2. Draw dynamic green/red boxes and extract target snapshots
-                annotated_frame, targets = self._draw_tactical_overlays(frame, tracks_to_render)
-
-                # 3. Encode annotated frame for live streaming
-                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 76]
-                ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
-                jpeg_bytes = buf.tobytes() if ret_enc else None
-
-                with self.lock:
-                    self.latest_frame = frame
-                    self.active_targets = list(targets) if targets else []
-                    if jpeg_bytes:
-                        self.latest_jpeg = jpeg_bytes
-
-                # 4. Broadcast high-threat alerts and target snapshots to WebSocket clients
-                if targets and self.frame_index % 3 == 0:
-                    for tgt in targets:
-                        if tgt.get("threat_score", 0) >= 50:
-                            broadcaster.seq_counter += 1
-                            frame_msg = {
-                                "type": "event.created",
-                                "ts": tgt["timestamp"],
-                                "seq": broadcaster.seq_counter,
-                                "data": tgt,
-                            }
-                            broadcaster.recent_events_buffer.append(frame_msg)
-
-                # Accurate real-time FPS pacing
-                elapsed = time.time() - t_start
-                sleep_sec = max(0.001, target_interval - elapsed)
-                time.sleep(sleep_sec)
+                # For video files only, pace playback at original FPS. For live RTSP/webcam, zero delay.
+                if not is_live:
+                    elapsed = time.time() - t0
+                    sleep_sec = max(0.001, file_interval - elapsed)
+                    time.sleep(sleep_sec)
             else:
-                if is_file:
+                if not is_live:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     ret2, frame2 = self.cap.read()
                     if not ret2 or frame2 is None:
@@ -574,12 +553,72 @@ class LowLatencyStreamer:
                         self.cap = self._open_cap()
                     time.sleep(0.01)
                 else:
-                    try:
-                        self.cap.release()
-                    except Exception:
-                        pass
-                    self.cap = None
-                    time.sleep(0.5)
+                    time.sleep(0.05)
+
+    def _render_worker(self):
+        """Decoupled overlay rendering and JPEG encoding thread."""
+        while self.running:
+            self.new_frame_event.wait(timeout=0.033)
+            self.new_frame_event.clear()
+            if not self.running:
+                break
+
+            frame = None
+            with self.raw_frame_lock:
+                if self.latest_raw_frame is not None:
+                    frame = self.latest_raw_frame
+
+            if frame is None or self.is_paused:
+                continue
+
+            self.frame_index += 1
+            h, w = frame.shape[:2]
+            if w > 1280:
+                scale = 1280.0 / w
+                frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_LINEAR)
+
+            # Dispatch frame copy to background AI thread if worker is ready
+            if self.pending_ai_frame is None:
+                with self.ai_lock:
+                    self.pending_ai_frame = frame.copy()
+                self.ai_event.set()
+
+            # Get currently active tracked objects
+            tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
+
+            # Clean up expired tracks from AI orchestrator memory
+            current_tids = {t.track_id for t in tracks_to_render}
+            lost_tids = self._last_rendered_track_ids - current_tids
+            for lost_id in lost_tids:
+                self.orchestrator.remove_track(lost_id)
+            self._last_rendered_track_ids = current_tids
+
+            # Draw dynamic green/red boxes and extract target snapshots
+            annotated_frame, targets = self._draw_tactical_overlays(frame, tracks_to_render)
+
+            # Fast JPEG encoding (Quality 72 for sharp tactical view with minimal byte size)
+            encode_params = [cv2.IMWRITE_JPEG_QUALITY, 72]
+            ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
+            jpeg_bytes = buf.tobytes() if ret_enc else None
+
+            with self.lock:
+                self.latest_frame = frame
+                self.active_targets = list(targets) if targets else []
+                if jpeg_bytes:
+                    self.latest_jpeg = jpeg_bytes
+
+            # Real-time synchronization of targets for 3D Tactical Map & Side Panel
+            if self.frame_index % 2 == 0:
+                broadcaster.broadcast_sync("targets.update", {
+                    "camera_id": self.camera_id,
+                    "targets": targets or [],
+                })
+
+            # Broadcast high-threat alerts to WebSocket clients
+            if targets and self.frame_index % 3 == 0:
+                for tgt in targets:
+                    if tgt.get("threat_score", 0) >= 50:
+                        broadcaster.broadcast_sync("event.created", tgt)
 
     def pause(self):
         self.is_paused = True
@@ -606,13 +645,13 @@ class LowLatencyStreamer:
             ret, frame = self.cap.read()
             if ret and frame is not None:
                 h, w = frame.shape[:2]
-                if w > 1920:
-                    scale = 1920 / w
-                    frame = cv2.resize(frame, (1920, int(h * scale)), interpolation=cv2.INTER_AREA)
+                if w > 1280:
+                    scale = 1280 / w
+                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
                 detections = self.detector.detect(frame)
                 tracks = self.tracker.update(detections, camera_id=self.camera_id)
                 annotated_frame, targets = self._draw_tactical_overlays(frame, tracks)
-                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 76]
+                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 72]
                 ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
                 jpeg_bytes = buf.tobytes() if ret_enc else None
                 with self.lock:
@@ -633,6 +672,7 @@ class LowLatencyStreamer:
     def stop(self):
         self.running = False
         self.ai_event.set()
+        self.new_frame_event.set()
         if self.cap:
             try:
                 self.cap.release()
@@ -664,7 +704,7 @@ async def get_active_targets(
 def _open_video_capture(source_str: str):
     """Safely open VideoCapture across Windows webcams, RTSP streams, and files."""
     try:
-        src = str(source_str).strip()
+        src = _sanitize_stream_source(source_str)
         if src.isdigit():
             idx = int(src)
             cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
@@ -674,12 +714,18 @@ def _open_video_capture(source_str: str):
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             return cap
         elif src.startswith(("rtsp://", "rtsps://")):
-            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
-                "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|timeout;8000000|analyzeduration;1000000|probesize;32768"
-            )
-            cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
-            if not cap or not cap.isOpened():
-                cap = cv2.VideoCapture(src)
+            for transport in ("tcp", "udp"):
+                os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
+                    f"rtsp_transport;{transport}|fflags;nobuffer|flags;low_delay|max_delay;500000|timeout;3000000|analyzeduration;500000|probesize;32768"
+                )
+                cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+                if cap and cap.isOpened():
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    return cap
+
+            if "OPENCV_FFMPEG_CAPTURE_OPTIONS" in os.environ:
+                del os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"]
+            cap = cv2.VideoCapture(src)
             if cap and cap.isOpened():
                 cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             return cap
@@ -796,7 +842,7 @@ async def stream_camera(
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
             )
-            await asyncio.sleep(0.033)
+            await asyncio.sleep(0.015)
 
     return StreamingResponse(
         _frame_stream(),

@@ -79,7 +79,17 @@ class ThreatFusionEngine:
             in_restricted_zone=in_restricted_zone,
             is_night=is_night,
             is_toward_fence=toward_fence,
+            is_away_from_fence=direction_away_from_fence,
             is_loitering=is_loitering,
+            is_running=is_sudden_acceleration,
+            is_sudden_acceleration=is_sudden_acceleration,
+            is_stealth_crawling=is_stealth_crawling,
+            is_fence_crossed=is_fence_crossed,
+            is_group_cluster=is_group_cluster,
+            is_unauthorized_vehicle=is_unauthorized_vehicle,
+            is_blacklisted_plate=is_blacklisted_plate,
+            is_whitelisted_patrol=is_whitelisted_patrol,
+            is_degraded_quality=is_degraded_quality,
             has_cross_camera=cross_cam,
             is_near_fence=is_near_fence,
             detection_confidence=det_conf,
@@ -88,34 +98,7 @@ class ThreatFusionEngine:
 
         score = eval_result.threat_score
         reasons = list(eval_result.reasons)
-
-        if is_stealth_crawling:
-            score += 25
-            reasons.append("stealth_crawling")
-        if is_blacklisted_plate:
-            score += 40
-            reasons.append("blacklisted_plate")
-        if is_sudden_acceleration:
-            score += 15
-            reasons.append("sudden_acceleration")
-        if is_unauthorized_vehicle:
-            score += 25
-            reasons.append("unauthorized_vehicle")
-        if is_masked_face:
-            score += 15
-            reasons.append("masked_face")
-        if is_whitelisted_patrol:
-            score = max(0, score - 60)
-            reasons.append("whitelisted_patrol")
-        if is_degraded_quality:
-            score = max(0, score - 10)
-
-        if is_stealth_crawling and (is_near_fence or in_restricted_zone) and is_night:
-            score = int(score * 1.2)
-            reasons.append("synergy_night_stealth_breach")
-
-        score = max(0, min(100, score))
-        sev = classify_severity(score, self.rules).value
+        sev = eval_result.severity.value
 
         sub_scores = {
             "base": 10,
@@ -185,13 +168,18 @@ class ThreatFusionEngine:
     ) -> ThreatEvent:
         """Process structured context from ContextEngine and produce a stateful ThreatEvent."""
         is_toward = (context.direction == DirectionState.TOWARD_FENCE)
+        is_away = (context.direction == DirectionState.AWAY_FROM_FENCE)
 
         eval_result = self.scorer.evaluate(
             object_type=context.object_type,
             in_restricted_zone=context.in_restricted_zone,
             is_night=context.is_night,
             is_toward_fence=is_toward,
+            is_away_from_fence=is_away,
             is_loitering=context.is_loitering,
+            is_running=getattr(context, "is_running", False),
+            is_stealth_crawling=getattr(context, "is_stealth_crawling", False),
+            is_fence_crossed=getattr(context, "is_fence_crossed", False),
             has_cross_camera=has_cross_camera,
             is_near_fence=context.near_fence,
             detection_confidence=context.detection_confidence,

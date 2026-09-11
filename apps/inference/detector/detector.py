@@ -43,7 +43,7 @@ class ObjectDetector:
     def __init__(
         self,
         model_path: str = "models/yolo11n.pt",
-        conf_threshold: float = 0.35,
+        conf_threshold: float = 0.25,
         device: Optional[Union[str, int]] = None,
     ):
         self.model_path = model_path
@@ -198,15 +198,15 @@ class ObjectDetector:
                         bw_scaled = int(bw * x_factor)
                         bh_scaled = int(bh * y_factor)
 
-                        # Filter out small noise and invalid boxes
-                        if bw_scaled >= 32 and bh_scaled >= 32:
+                        # Filter out small noise while capturing distant/crowd people in surveillance
+                        if bw_scaled >= 12 and bh_scaled >= 22 and (bw_scaled * bh_scaled) >= 280:
                             boxes_list.append([x1, y1, bw_scaled, bh_scaled])
                             confs_list.append(max_score)
                             classes_list.append(cls_name)
 
         detections: List[DetectionResult] = []
         if boxes_list:
-            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=self.conf_threshold, nms_threshold=0.35)
+            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=self.conf_threshold, nms_threshold=0.45)
             if len(indices) > 0:
                 for idx in indices.flatten():
                     bx, by, bw, bh = boxes_list[idx]
@@ -260,7 +260,7 @@ class ObjectDetector:
             return []
 
     def _suppress_nested_boxes(self, detections: List[DetectionResult]) -> List[DetectionResult]:
-        """Eliminate redundant/nested bounding boxes and sub-box fragments on vehicles and persons."""
+        """Eliminate redundant/nested bounding boxes without suppressing distinct people in crowds."""
         if not detections or len(detections) <= 1:
             return detections
 
@@ -280,7 +280,7 @@ class ObjectDetector:
             c_area = cw * ch
 
             # Filter tiny degenerate boxes
-            if cw < 20 or ch < 20:
+            if cw < 12 or ch < 20:
                 continue
 
             is_redundant = False
@@ -304,8 +304,8 @@ class ObjectDetector:
                     is_veh_c = candidate.class_name in vehicle_classes
                     is_veh_k = k.class_name in vehicle_classes
 
-                    # If candidate is inside a larger vehicle box or high overlap
-                    if (is_veh_c and is_veh_k and overlap_ratio > 0.45) or iou > 0.40 or (candidate.class_name == k.class_name and overlap_ratio > 0.55):
+                    # If candidate is inside a larger vehicle box or duplicate box
+                    if (is_veh_c and is_veh_k and overlap_ratio > 0.65) or iou > 0.65 or (candidate.class_name == k.class_name and overlap_ratio > 0.80):
                         is_redundant = True
                         break
 
