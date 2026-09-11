@@ -206,9 +206,10 @@ ByteTracker = ByteTrackTracker
 class SimpleTrackState:
     """Maintains active track states, persistent IDs across moving frames, and immediate expiry on exit."""
 
-    def __init__(self, iou_threshold: float = 0.10, max_lost_frames: int = 2):
+    def __init__(self, iou_threshold: float = 0.10, max_lost_frames: int = 1, min_hits: int = 2):
         self.iou_threshold = iou_threshold
         self.max_lost_frames = max_lost_frames
+        self.min_hits = min_hits
         self._next_id = 100
         # track_id -> dict(bbox, class_name, confidence, lost_frames, last_timestamp, hit_count, vx, vy)
         self.active_tracks: Dict[str, dict] = {}
@@ -229,7 +230,18 @@ class SimpleTrackState:
         vehicle_set = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
 
         # 1. Match existing tracks using predicted position (velocity + IoU + centroid distance)
-        for track_id, tdata in list(self.active_tracks.items()):
+        # Prioritize older established tracks first (sorted by hit_count descending)
+        sorted_track_ids = sorted(
+            self.active_tracks.keys(),
+            key=lambda tid: self.active_tracks[tid].get("hit_count", 1),
+            reverse=True,
+        )
+
+        for track_id in sorted_track_ids:
+            tdata = self.active_tracks.get(track_id)
+            if not tdata:
+                continue
+
             best_score = 0.0
             best_idx = -1
             t_bbox = tdata["bbox"]
@@ -246,7 +258,7 @@ class SimpleTrackState:
             tw = max(1, t_bbox[2] - t_bbox[0])
             th = max(1, t_bbox[3] - t_bbox[1])
             diag = math.hypot(tw, th)
-            max_search_dist = max(diag * 2.5, 120.0)
+            max_search_dist = max(diag * 3.0, 140.0)
 
             for i, det in enumerate(detections):
                 if i in matched_det_indices:
@@ -269,7 +281,7 @@ class SimpleTrackState:
                     score = 2.0 + max_iou
                 elif min_dist <= max_search_dist:
                     norm_dist = min_dist / max_search_dist
-                    score = max(0.20, 1.5 - norm_dist)
+                    score = max(0.20, 1.8 - norm_dist)
                 else:
                     score = 0.0
 
@@ -306,16 +318,17 @@ class SimpleTrackState:
                 tdata["vx"] = new_vx
                 tdata["vy"] = new_vy
 
-                updated_tracks.append(
-                    TrackObject(
-                        track_id=track_id,
-                        object_type=det.class_name,
-                        bbox=smooth_bbox,
-                        confidence=det.confidence,
-                        camera_id=camera_id,
-                        timestamp=timestamp_str,
+                if tdata["hit_count"] >= self.min_hits:
+                    updated_tracks.append(
+                        TrackObject(
+                            track_id=track_id,
+                            object_type=det.class_name,
+                            bbox=smooth_bbox,
+                            confidence=det.confidence,
+                            camera_id=camera_id,
+                            timestamp=timestamp_str,
+                        )
                     )
-                )
             else:
                 tdata["lost_frames"] += 1
                 if tdata["lost_frames"] > self.max_lost_frames:
@@ -324,6 +337,15 @@ class SimpleTrackState:
         # 2. Spawn new tracks only for genuinely new detections not near any active track
         for i, det in enumerate(detections):
             if i not in matched_det_indices:
+                # Check proximity against existing active tracks to prevent spawning duplicate boxes
+                is_duplicate = False
+                for t_id, t_info in self.active_tracks.items():
+                    if self._calculate_iou(det.bbox, t_info["bbox"]) > 0.25:
+                        is_duplicate = True
+                        break
+                if is_duplicate:
+                    continue
+
                 prefix = "P" if det.class_name == "person" else "V"
                 new_id = f"{prefix}{self._next_id}"
                 self._next_id += 1
@@ -337,18 +359,57 @@ class SimpleTrackState:
                     "vx": 0.0,
                     "vy": 0.0,
                 }
-                updated_tracks.append(
-                    TrackObject(
-                        track_id=new_id,
-                        object_type=det.class_name,
-                        bbox=det.bbox,
-                        confidence=det.confidence,
-                        camera_id=camera_id,
-                        timestamp=timestamp_str,
+                if self.min_hits <= 1:
+                    updated_tracks.append(
+                        TrackObject(
+                            track_id=new_id,
+                            object_type=det.class_name,
+                            bbox=det.bbox,
+                            confidence=det.confidence,
+                            camera_id=camera_id,
+                            timestamp=timestamp_str,
+                        )
                     )
-                )
 
-        return updated_tracks
+        return self._suppress_overlapping_tracks(updated_tracks)
+
+    def _suppress_overlapping_tracks(self, tracks: List[TrackObject]) -> List[TrackObject]:
+        """Eliminate duplicate boxes tracking the same physical target."""
+        if len(tracks) <= 1:
+            return tracks
+
+        # Sort descending by confidence and area
+        sorted_tracks = sorted(
+            tracks,
+            key=lambda t: (t.confidence, (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1])),
+            reverse=True,
+        )
+        kept: List[TrackObject] = []
+        for cand in sorted_tracks:
+            cx1, cy1, cx2, cy2 = cand.bbox
+            c_area = max(1, (cx2 - cx1) * (cy2 - cy1))
+            is_redundant = False
+
+            for k in kept:
+                kx1, ky1, kx2, ky2 = k.bbox
+                k_area = max(1, (kx2 - kx1) * (ky2 - ky1))
+
+                ix1, iy1 = max(cx1, kx1), max(cy1, ky1)
+                ix2, iy2 = min(cx2, kx2), min(cy2, ky2)
+                iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+                i_area = iw * ih
+
+                if i_area > 0:
+                    iou = i_area / (c_area + k_area - i_area)
+                    overlap_ratio = i_area / min(c_area, k_area)
+                    if iou > 0.35 or overlap_ratio > 0.60:
+                        is_redundant = True
+                        break
+
+            if not is_redundant:
+                kept.append(cand)
+
+        return kept
 
     def _center_distance(self, bbox1: Tuple[int, int, int, int], bbox2: Tuple[int, int, int, int]) -> float:
         c1_x = (bbox1[0] + bbox1[2]) / 2.0
@@ -377,8 +438,8 @@ class SimpleTrackState:
         tracks = []
         now_str = datetime.now(timezone.utc).isoformat()
         for track_id, tdata in list(self.active_tracks.items()):
-            # Only render tracks actively confirmed in current frames
-            if tdata.get("lost_frames", 0) <= 1:
+            # Only render tracks actively confirmed across min_hits and visible currently
+            if tdata.get("lost_frames", 0) == 0 and tdata.get("hit_count", 1) >= self.min_hits:
                 tracks.append(
                     TrackObject(
                         track_id=track_id,
@@ -389,7 +450,7 @@ class SimpleTrackState:
                         timestamp=tdata.get("last_timestamp") or now_str,
                     )
                 )
-        return tracks
+        return self._suppress_overlapping_tracks(tracks)
 
     def clear(self):
         self.active_tracks.clear()
