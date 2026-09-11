@@ -29,12 +29,15 @@ SFACE_DEFAULT_PATHS = [
     os.path.join("models", "face_recognition_sface_2021dec.onnx"),
 ]
 
+FaceAnalysis = None
 try:
-    import insightface
-    from insightface.app import FaceAnalysis
+    import importlib
+    _insightface = importlib.import_module("insightface")
+    _insightface_app = importlib.import_module("insightface.app")
+    FaceAnalysis = getattr(_insightface_app, "FaceAnalysis", None)
     import onnxruntime as ort
-    INSIGHTFACE_AVAILABLE = True
-except ImportError:
+    INSIGHTFACE_AVAILABLE = True if FaceAnalysis is not None else False
+except (ImportError, Exception):
     INSIGHTFACE_AVAILABLE = False
 
 
