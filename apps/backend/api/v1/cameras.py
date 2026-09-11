@@ -255,7 +255,7 @@ class LowLatencyStreamer:
         self.is_paused = False
         self.show_overlays = True
         self.detector = ObjectDetector()
-        self.tracker = SimpleTrackState(iou_threshold=0.25, max_lost_frames=30)
+        self.tracker = SimpleTrackState(iou_threshold=0.10, max_lost_frames=2)
         self.orchestrator = CoreAIOrchestrator()
         self.frame_index = 0
         
