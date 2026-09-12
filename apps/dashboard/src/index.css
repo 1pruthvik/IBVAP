@@ -63,6 +63,24 @@ html, body {
   animation: slideLeft 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes spinClockwise {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes spinCounterClockwise {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
 /* Grid & Layout Fallbacks */
 @media (min-width: 1024px) {
   .lg\:col-span-5 { grid-column: span 5 / span 5 !important; }

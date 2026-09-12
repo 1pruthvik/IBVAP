@@ -24,6 +24,8 @@ export interface VirtualFence {
 export interface TacticalMap3DProps {
   targets: DetectedTarget[];
   activeCameraId?: string;
+  isConnected?: boolean;
+  videoSource?: string;
   onSelectTarget?: (trackId: string) => void;
   selectedTargetId?: string | null;
   className?: string;
@@ -46,6 +48,8 @@ interface TargetKinematicState {
 export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   targets,
   activeCameraId = 'CAM-01',
+  isConnected = false,
+  videoSource = '',
   onSelectTarget,
   selectedTargetId,
   className = '',
@@ -65,14 +69,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const [isHoveringFence, setIsHoveringFence] = useState<boolean>(false);
   const [viewPreset, setViewPreset] = useState<'3d' | '2d'>('3d');
 
-  const [fences, setFences] = useState<VirtualFence[]>([
-    {
-      id: 'default-fence',
-      p1: { x: -28, z: 8 },
-      p2: { x: 28, z: 8 },
-      name: 'Virtual Perimeter Barrier',
-    },
-  ]);
+  const [fences, setFences] = useState<VirtualFence[]>([]);
 
   const fencesRef = useRef<VirtualFence[]>(fences);
   fencesRef.current = fences;
@@ -120,6 +117,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const trailLines = useRef<Map<string, THREE.Line>>(new Map());
   const fenceObjects = useRef<Map<string, THREE.Group>>(new Map());
   const previewFenceGroup = useRef<THREE.Group>(new THREE.Group());
+  const cameraRigGroup = useRef<THREE.Group>(new THREE.Group());
   const groundPlaneRef = useRef<THREE.Mesh | null>(null);
   const groundMathPlane = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
   const intersectPointRef = useRef(new THREE.Vector3());
@@ -261,37 +259,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     gridHelper.position.y = 0.01;
     scene.add(gridHelper);
 
-    // 7. Tactical Camera CAM-01 Frustum
-    const camOrigin = new THREE.Vector3(0, 10, -28);
-    const frustumTarget = new THREE.Vector3(0, 0, 6);
-
-    const poleGeo = new THREE.CylinderGeometry(0.25, 0.35, 10, 8);
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x334155 });
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(camOrigin.x, 5, camOrigin.z);
-    scene.add(pole);
-
-    const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.4);
-    const camHeadMat = new THREE.MeshStandardMaterial({ color: 0x0284c7 });
-    const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
-    camHead.position.copy(camOrigin);
-    camHead.lookAt(frustumTarget);
-    scene.add(camHead);
-
-    const fHeight = 38;
-    const fRadius = 26;
-    const coneGeo = new THREE.ConeGeometry(fRadius, fHeight, 4, 1, true);
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.12,
-    });
-    const fCone = new THREE.Mesh(coneGeo, coneMat);
-    fCone.position.set(camOrigin.x, camOrigin.y / 2, camOrigin.z + fHeight / 2);
-    fCone.rotation.x = Math.PI / 2.6;
-    scene.add(fCone);
-
+    scene.add(cameraRigGroup.current);
     scene.add(previewFenceGroup.current);
 
     // 8. Super-Smooth 60 FPS Kinematics Render Loop (Zero-Jank / Lightweight)
@@ -549,6 +517,125 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       renderer.dispose();
     };
   }, [getGroundPoint]);
+
+  // Dynamically Render Camera Rig & Inferred Recording Footprint Boundary ONLY when footage is connected
+  useEffect(() => {
+    if (!sceneRef.current) return;
+    cameraRigGroup.current.clear();
+
+    if (!isConnected) {
+      return;
+    }
+
+    // Camera 3D Origin & Orientation inferred from footage perspective
+    const camOrigin = new THREE.Vector3(0, 10.5, -28);
+    const frustumTarget = new THREE.Vector3(0, 0, 6);
+
+    // 1. Sleek Surveillance Camera Model
+    const poleGeo = new THREE.CylinderGeometry(0.22, 0.32, 10.5, 12);
+    const poleMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      metalness: 0.8,
+      roughness: 0.2,
+    });
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.set(camOrigin.x, 5.25, camOrigin.z);
+    cameraRigGroup.current.add(pole);
+
+    const mountArmGeo = new THREE.BoxGeometry(0.3, 0.3, 1.2);
+    const mountArmMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
+    const mountArm = new THREE.Mesh(mountArmGeo, mountArmMat);
+    mountArm.position.set(camOrigin.x, 10.2, camOrigin.z + 0.5);
+    cameraRigGroup.current.add(mountArm);
+
+    const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.6);
+    const camHeadMat = new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      metalness: 0.9,
+      roughness: 0.1,
+    });
+    const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
+    camHead.position.copy(camOrigin);
+    camHead.lookAt(frustumTarget);
+    cameraRigGroup.current.add(camHead);
+
+    const lensGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.3, 16);
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const lens = new THREE.Mesh(lensGeo, lensMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 0, 0.85);
+    camHead.add(lens);
+
+    // 2. Inferred Ground Footage Recording Footprint
+    const pTL = new THREE.Vector3(-14.4, 0.02, -25.28);
+    const pTR = new THREE.Vector3(14.4, 0.02, -25.28);
+    const pBR = new THREE.Vector3(34.0, 0.02, 10.0);
+    const pBL = new THREE.Vector3(-34.0, 0.02, 10.0);
+
+    // Ground FOV Outline (Coverage Boundary)
+    const fovLoopGeo = new THREE.BufferGeometry().setFromPoints([pTL, pTR, pBR, pBL, pTL]);
+    const fovLoopMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const fovLoop = new THREE.Line(fovLoopGeo, fovLoopMat);
+    cameraRigGroup.current.add(fovLoop);
+
+    // Ground FOV Shaded Footprint (Translucent Field-of-View Quad)
+    const fovQuadGeo = new THREE.BufferGeometry();
+    const vertices = new Float32Array([
+      pTL.x, pTL.y, pTL.z,
+      pTR.x, pTR.y, pTR.z,
+      pBR.x, pBR.y, pBR.z,
+
+      pTL.x, pTL.y, pTL.z,
+      pBR.x, pBR.y, pBR.z,
+      pBL.x, pBL.y, pBL.z,
+    ]);
+    fovQuadGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    fovQuadGeo.computeVertexNormals();
+    const fovQuadMat = new THREE.MeshBasicMaterial({
+      color: 0x0284c7,
+      transparent: true,
+      opacity: 0.07,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fovQuad = new THREE.Mesh(fovQuadGeo, fovQuadMat);
+    cameraRigGroup.current.add(fovQuad);
+
+    // Optical Sight Frustum Rays from Camera Lens to Ground Border Corners
+    const rayPoints = [
+      camOrigin, pTL,
+      camOrigin, pTR,
+      camOrigin, pBR,
+      camOrigin, pBL,
+    ];
+    const rayGeo = new THREE.BufferGeometry().setFromPoints(rayPoints);
+    const rayMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.35,
+    });
+    const frustumRays = new THREE.LineSegments(rayGeo, rayMat);
+    cameraRigGroup.current.add(frustumRays);
+
+    // Boundary Corner Tactical Pins
+    [pTL, pTR, pBR, pBL].forEach((pt) => {
+      const pinGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.0, 8);
+      const pinMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+      const pinMesh = new THREE.Mesh(pinGeo, pinMat);
+      pinMesh.position.set(pt.x, 0.5, pt.z);
+      cameraRigGroup.current.add(pinMesh);
+
+      const dotGeo = new THREE.SphereGeometry(0.16, 8, 8);
+      const dotMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+      const dotMesh = new THREE.Mesh(dotGeo, dotMat);
+      dotMesh.position.set(pt.x, 1.0, pt.z);
+      cameraRigGroup.current.add(dotMesh);
+    });
+  }, [isConnected, videoSource, activeCameraId]);
 
   // Render & Update Virtual Fences in 3D Scene
   useEffect(() => {
@@ -1020,11 +1107,6 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           </div>
         </div>
       )}
-
-      <div className="absolute bottom-4 left-5 bg-black/70 backdrop-blur-md px-3.5 py-1.5 rounded-lg border border-white/10 text-[11px] font-mono text-neutral-300 flex items-center space-x-2 z-20">
-        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-        <span>3D Ground Synchronization: {targets.length} Target(s) Active</span>
-      </div>
     </div>
   );
 };

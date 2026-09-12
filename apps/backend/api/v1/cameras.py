@@ -809,6 +809,23 @@ async def step_stream(
     return {"status": "not_found", "camera_id": camera_id}
 
 
+@router.post("/{camera_id}/stop", summary="Stop and disconnect video stream")
+async def stop_stream(
+    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    source: Optional[str] = Query(None),
+):
+    """Stop stream background workers and free camera/video resources."""
+    st = find_streamer(camera_id, source)
+    if st:
+        st.stop()
+        with _streamer_pool_lock:
+            for k in list(_streamer_pool.keys()):
+                if _streamer_pool[k] == st:
+                    del _streamer_pool[k]
+        return {"status": "stopped", "camera_id": camera_id}
+    return {"status": "not_found", "camera_id": camera_id}
+
+
 @router.get("/{camera_id}/stream", summary="Live MJPEG video stream")
 async def stream_camera(
     camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
