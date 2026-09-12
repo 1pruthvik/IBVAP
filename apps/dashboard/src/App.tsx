@@ -38,6 +38,7 @@ import { saveCamera, probeStream, uploadVideoFile } from './services/api';
 import { wsClient } from './services/websocket';
 import { TacticalMap3D } from './components/Border3D/TacticalMap3D';
 import { CameraLensIntro } from './components/CameraLensIntro';
+import cctvLensStaticBg from './assets/cctv_lens_intro.jpg';
 
 export interface DetectedTarget {
   event_id?: string;
@@ -402,7 +403,18 @@ export const App: React.FC = () => {
   const vehicleCount = detectedTargets.filter((t) => t.object_type.toLowerCase() !== 'person').length;
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-black text-neutral-100 flex flex-col antialiased selection:bg-neutral-800 selection:text-white">
+    <div className="h-screen w-screen overflow-hidden bg-black text-neutral-100 flex flex-col antialiased selection:bg-neutral-800 selection:text-white relative">
+      {/* Static Lens Structure Dashboard Background */}
+      <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden z-0 opacity-60">
+        <div className="w-[180vmin] h-[180vmin] flex items-center justify-center">
+          <img
+            src={cctvLensStaticBg}
+            alt="Dashboard Lens Structure"
+            className="w-full h-full object-contain pointer-events-none brightness-[0.85] contrast-[1.15]"
+          />
+        </div>
+      </div>
+
       {/* 8K Camera Lens Intro Overlay */}
       {showIntro && (
         <CameraLensIntro
@@ -546,14 +558,14 @@ export const App: React.FC = () => {
       )}
 
       {/* 2. Free-Flowing Main Workspace */}
-      <main className="flex-1 relative flex min-h-0 overflow-hidden bg-black">
+      <main className="flex-1 relative flex min-h-0 overflow-hidden bg-transparent z-10">
         {/* Center Dynamic Surveillance & Tactical Viewports (Full Width, Zero Squeezing) */}
         <div className="flex-1 flex flex-col xl:flex-row min-h-0 overflow-hidden w-full h-full">
           {/* 1. Live Video Viewport (Visible in 'split' or 'video' mode) */}
           {(workspaceMode === 'split' || workspaceMode === 'video') && (
             <section
               ref={videoContainerRef}
-              className={`flex flex-col relative overflow-hidden bg-[#020202] min-h-0 ${
+              className={`flex flex-col relative overflow-hidden bg-black/40 backdrop-blur-[1px] min-h-0 ${
                 workspaceMode === 'split' ? 'flex-1 border-b xl:border-b-0 xl:border-r border-white/[0.06]' : 'flex-1'
               }`}
             >
