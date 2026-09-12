@@ -10,13 +10,13 @@ import {
   Video
 } from 'lucide-react';
 
-import part0CenterCore from '../assets/lens_parts/part0_center_core.png';
-import part1Ring1 from '../assets/lens_parts/part1_ring1.png';
-import part2Ring2 from '../assets/lens_parts/part2_ring2.png';
-import part3Ring3 from '../assets/lens_parts/part3_ring3.png';
-import part4LedRing from '../assets/lens_parts/part4_led_ring.png';
-import part5BezelRing from '../assets/lens_parts/part5_bezel_ring.png';
-import part6OuterRim from '../assets/lens_parts/part6_outer_rim.png';
+import part0CenterCore from '../assets/lens_parts/part0_center_core.webp';
+import part1Ring1 from '../assets/lens_parts/part1_ring1.webp';
+import part2Ring2 from '../assets/lens_parts/part2_ring2.webp';
+import part3Ring3 from '../assets/lens_parts/part3_ring3.webp';
+import part4LedRing from '../assets/lens_parts/part4_led_ring.webp';
+import part5BezelRing from '../assets/lens_parts/part5_bezel_ring.webp';
+import part6OuterRim from '../assets/lens_parts/part6_outer_rim.webp';
 import cctvStaticMaster from '../assets/cctv_lens_intro.jpg';
 
 interface CameraLensIntroProps {
@@ -56,8 +56,10 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
   const [centerCoreScale, setCenterCoreScale] = useState<number>(1);
   const [isInputActive, setIsInputActive] = useState<boolean>(false);
 
-  // Smooth lerp loop for 60fps parallax motion
+  // High-performance smooth 60fps parallax loop (passive events + GPU lerp)
   useEffect(() => {
+    let isMounted = true;
+
     const handleMouseMove = (e: MouseEvent) => {
       const { innerWidth, innerHeight } = window;
       const nx = (e.clientX / innerWidth) * 2 - 1;
@@ -65,13 +67,14 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
       mouseTargetRef.current = { x: nx, y: ny };
     };
 
-    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
 
     const lerpLoop = () => {
+      if (!isMounted) return;
       const target = mouseTargetRef.current;
       const current = currentParallaxRef.current;
-      current.x += (target.x - current.x) * 0.035;
-      current.y += (target.y - current.y) * 0.035;
+      current.x += (target.x - current.x) * 0.045;
+      current.y += (target.y - current.y) * 0.045;
       setParallax({ x: current.x, y: current.y });
       animFrameIdRef.current = requestAnimationFrame(lerpLoop);
     };
@@ -79,6 +82,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
     animFrameIdRef.current = requestAnimationFrame(lerpLoop);
 
     return () => {
+      isMounted = false;
       window.removeEventListener('mousemove', handleMouseMove);
       if (animFrameIdRef.current) cancelAnimationFrame(animFrameIdRef.current);
     };
