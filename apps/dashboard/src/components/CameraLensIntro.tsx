@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Play,
-  Shield,
   Video
 } from 'lucide-react';
 
@@ -26,7 +25,15 @@ interface CameraLensIntroProps {
   onFinishIntro: () => void;
 }
 
-type IntroStage = 'INITIAL' | 'COLLAPSE_IN' | 'EXPAND_OUT' | 'INPUT_READY' | 'CONNECTING' | 'SUCCESS_TEXT' | 'COMPLETE';
+type IntroStage =
+  | 'INITIAL'
+  | 'COLLAPSE_IN'
+  | 'EXPAND_OUT'
+  | 'INPUT_READY'
+  | 'CONNECTING'
+  | 'SUCCESS_TEXT'
+  | 'EXPAND_OUT_SUCCESS'
+  | 'COMPLETE';
 
 export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
   onConnect,
@@ -48,7 +55,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
 
   // Layer inward/outward motion state
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
-  const [isSuccessCollapsing, setIsSuccessCollapsing] = useState<boolean>(false);
+  const [isStaticLocked, setIsStaticLocked] = useState<boolean>(false);
   const [isOverlayFadingOut, setIsOverlayFadingOut] = useState<boolean>(false);
 
   // Center optical core specific transform
@@ -112,7 +119,10 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
     }, 650);
   };
 
-  // Handle Connect Submission
+  // Handle Connect Submission:
+  // 1. Rims move inside and stay paused inside during connecting and connection successful display.
+  // 2. Rims bloom/move back out AND dashboard simultaneously starts appearing.
+  // 3. By the time rims finish moving out and lock into the static image, the dashboard is fully revealed.
   const handleConnectSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const cleanUrl = streamUrl.trim();
@@ -121,32 +131,49 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
       return;
     }
 
+    // Step 1: Execute the exact same inward rim collapse and stay paused inside
+    setIsCollapsed(true);
+    setCenterCoreOpacity(0);
+    setCenterCoreScale(0.15);
     setStage('CONNECTING');
     setErrorMessage('');
 
     try {
       const success = await onConnect(cleanUrl);
       if (success) {
-        // Step 1: Show "Connection Successful" in the center optical core
-        setCenterCoreOpacity(0);
-        setCenterCoreScale(0.12);
+        // Step 2: Connection successful displayed while STILL paused inside
         setStage('SUCCESS_TEXT');
 
-        // Step 2: After displaying "Connection Successful", ALL layers move inside again and fade out
+        // Step 3: Hold "Connection Successful" for 1000ms while rims remain paused inside
         setTimeout(() => {
-          setIsSuccessCollapsing(true);
+          // Step 4: Simultaneously trigger rims moving out AND start revealing dashboard
+          setIsCollapsed(false);
+          setCenterCoreOpacity(1);
+          setCenterCoreScale(1);
+          setStage('EXPAND_OUT_SUCCESS');
+
+          // Simultaneously start crossfading to static background and revealing dashboard underneath
+          setIsStaticLocked(true);
           setIsOverlayFadingOut(true);
 
+          // Step 5: By the time rims reach full extension (850ms), complete transition
           setTimeout(() => {
             setStage('COMPLETE');
             onFinishIntro();
-          }, 1100);
-        }, 1300);
+          }, 850);
+        }, 1000);
       } else {
+        // If connection fails, smoothly bloom rims back out to the input form
+        setIsCollapsed(false);
+        setCenterCoreOpacity(1);
+        setCenterCoreScale(1);
         setStage('INPUT_READY');
         setErrorMessage('Unable to connect to stream. Please verify the URL or try webcam 0.');
       }
     } catch (err: any) {
+      setIsCollapsed(false);
+      setCenterCoreOpacity(1);
+      setCenterCoreScale(1);
       setStage('INPUT_READY');
       setErrorMessage(err?.message || 'Connection failed.');
     }
@@ -185,24 +212,41 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[100] bg-black flex flex-col items-center justify-center select-none overflow-hidden transition-opacity duration-1000 ${
+      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center select-none overflow-hidden transition-opacity duration-800 ease-out ${
         isOverlayFadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       style={{ perspective: '1400px' }}
     >
-      {/* Pitch-black background that fades synchronously on success to reveal dashboard static background */}
+      {/* Pitch-black background that fades synchronously as rims bloom out to reveal dashboard */}
       <div
-        className={`absolute inset-0 bg-[#000000] pointer-events-none transition-opacity duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          isSuccessCollapsing ? 'opacity-0' : 'opacity-100'
+        className={`absolute inset-0 bg-[#000000] pointer-events-none transition-opacity duration-800 ease-out ${
+          isOverlayFadingOut ? 'opacity-0' : 'opacity-100'
         }`}
       />
 
-      {/* Brand Header Tag */}
-      <div className="absolute top-4 sm:top-5 flex items-center space-x-2.5 opacity-80 pointer-events-none tracking-widest text-xs font-mono text-neutral-400 z-50">
-        <Shield className="w-4 h-4 text-purple-400" />
-        <span className="font-bold text-white tracking-widest">IBVAP</span>
-        <span className="text-neutral-600">|</span>
-        <span className="text-[10px] text-neutral-400">SURVEILLANCE INTELLIGENCE</span>
+      {/* Brand Header: Minimal Camera Structure Logo */}
+      <div className="absolute top-4 sm:top-5 flex items-center space-x-2.5 pointer-events-none tracking-widest text-xs font-mono z-50">
+        <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 text-white/90" xmlns="http://www.w3.org/2000/svg">
+          {/* Outer CCTV Housing Rim */}
+          <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.9" />
+          {/* Stepped Bezel Ring */}
+          <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="0.8" strokeOpacity="0.4" strokeDasharray="1.5 1.5" />
+          {/* IR LED Array (8 minimalist dots) */}
+          <circle cx="12" cy="4.8" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="17.1" cy="6.9" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="19.2" cy="12" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="17.1" cy="17.1" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="12" cy="19.2" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="6.9" cy="17.1" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="4.8" cy="12" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          <circle cx="6.9" cy="6.9" r="0.6" fill="currentColor" fillOpacity="0.8" />
+          {/* Optical Barrel Rings */}
+          <circle cx="12" cy="12" r="5.2" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.9" />
+          <circle cx="12" cy="12" r="3.2" stroke="currentColor" strokeWidth="0.8" strokeOpacity="0.5" />
+          {/* Center Core Sensor */}
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+        </svg>
+        <span className="font-bold text-white text-sm tracking-widest font-mono">IBVAP</span>
       </div>
 
       {/* 2D Multiplane Parallax CCTV Camera Lens Assembly */}
@@ -215,11 +259,11 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
       >
         
         {/* ========================================================================= */}
-        {/* STATIC STRUCTURE BACKGROUND (Fades in at the exact same rate on success)  */}
+        {/* STATIC STRUCTURE BACKGROUND (Fades in when locking into static mode)      */}
         {/* ========================================================================= */}
         <div
-          className={`absolute inset-0 pointer-events-none z-0 flex items-center justify-center transition-opacity duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-            isSuccessCollapsing ? 'opacity-90' : 'opacity-0'
+          className={`absolute inset-0 pointer-events-none z-0 flex items-center justify-center transition-opacity duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-100' : 'opacity-0'
           }`}
         >
           <img
@@ -233,14 +277,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 6: OUTMOST THICK RIM                                                 */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-10 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-10 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-70' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -80px) scale(0.60)'
-              : isCollapsed
+            transform: isCollapsed
               ? 'translate3d(0px, 0px, -40px) scale(0.88)'
               : 'translate3d(0px, 0px, 0px) scale(1)',
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.7 : 0.9,
           }}
         >
           <img
@@ -257,14 +300,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 5: Outer Bezel Ring                                                  */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-15 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-15 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-60' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -110px) scale(0.48)'
-              : isCollapsed
+            transform: isCollapsed
               ? `translate3d(${parallax.x * 4}px, ${parallax.y * 4}px, -70px) scale(0.78)`
               : `translate3d(${parallax.x * 10}px, ${parallax.y * 10}px, 20px) scale(1)`,
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.6 : 0.9,
           }}
         >
           <img
@@ -278,14 +320,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 4: Middle Unified IR LED Ring                                        */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-20 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-20 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-50' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -140px) scale(0.38)'
-              : isCollapsed
+            transform: isCollapsed
               ? `translate3d(${parallax.x * 8}px, ${parallax.y * 8}px, -100px) scale(0.66)`
               : `translate3d(${parallax.x * 20}px, ${parallax.y * 20}px, 40px) scale(1)`,
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.5 : 0.9,
           }}
         >
           <img
@@ -299,14 +340,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 3: Concentric Focus Ring 3                                           */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-25 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-25 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-40' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -170px) scale(0.28)'
-              : isCollapsed
+            transform: isCollapsed
               ? `translate3d(${parallax.x * 12}px, ${parallax.y * 12}px, -130px) scale(0.52)`
               : `translate3d(${parallax.x * 30}px, ${parallax.y * 30}px, 60px) scale(1)`,
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.4 : 0.9,
           }}
         >
           <img
@@ -320,14 +360,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 2: Concentric Focus Ring 2                                           */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-30 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-30' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -200px) scale(0.20)'
-              : isCollapsed
+            transform: isCollapsed
               ? `translate3d(${parallax.x * 16}px, ${parallax.y * 16}px, -160px) scale(0.38)`
               : `translate3d(${parallax.x * 40}px, ${parallax.y * 40}px, 80px) scale(1)`,
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.3 : 0.9,
           }}
         >
           <img
@@ -341,14 +380,13 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 1: Inner Concentric Focus Ring 1                                     */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 pointer-events-none z-35 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          className={`absolute inset-0 pointer-events-none z-35 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+            isStaticLocked ? 'opacity-0' : isCollapsed ? 'opacity-20' : 'opacity-90'
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -230px) scale(0.12)'
-              : isCollapsed
+            transform: isCollapsed
               ? `translate3d(${parallax.x * 20}px, ${parallax.y * 20}px, -190px) scale(0.26)`
               : `translate3d(${parallax.x * 50}px, ${parallax.y * 50}px, 100px) scale(1)`,
-            opacity: isSuccessCollapsing ? 0 : isCollapsed ? 0.2 : 0.9,
           }}
         >
           <img
@@ -362,12 +400,12 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {/* PART 0: CENTER LENS CORE (Moves inside on collapse, blooms out on expand) */}
         {/* ========================================================================= */}
         <div
-          className="absolute inset-0 flex items-center justify-center transition-all duration-1000 ease-[cubic-bezier(0.16,1,0.3,1)] z-40 pointer-events-none"
+          className={`absolute inset-0 flex items-center justify-center transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] z-40 pointer-events-none ${
+            isStaticLocked ? 'opacity-0' : ''
+          }`}
           style={{
-            transform: isSuccessCollapsing
-              ? 'translate3d(0px, 0px, -260px) scale(0.08)'
-              : `translate3d(${parallax.x * 60}px, ${parallax.y * 60}px, 120px) scale(${centerCoreScale})`,
-            opacity: isSuccessCollapsing ? 0 : centerCoreOpacity,
+            transform: `translate3d(${parallax.x * 60}px, ${parallax.y * 60}px, 120px) scale(${centerCoreScale})`,
+            opacity: isStaticLocked ? 0 : centerCoreOpacity,
           }}
         >
           <img
@@ -387,25 +425,27 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
           }}
         >
           
-          {/* STAGE 1: Center "MONITOR" Interactive Button (Matches center aperture size, transparent background) */}
+          {/* STAGE 1: Center "MONITOR" Interactive Button (No Background, No Glow, Responsive Hover) */}
           {stage === 'INITIAL' && (
             <button
               type="button"
               onClick={handleMonitorClick}
-              className="pointer-events-auto group flex flex-col items-center justify-center w-[54vmin] h-[54vmin] rounded-full bg-transparent border-0 outline-none cursor-pointer transition-transform duration-300 active:scale-95"
+              className="pointer-events-auto group flex flex-col items-center justify-center w-[54vmin] h-[54vmin] rounded-full bg-transparent border-0 outline-none cursor-pointer transition-all duration-300 active:scale-90 select-none"
             >
-              <div className="relative flex items-center justify-center transition-transform duration-300 group-hover:scale-110">
-                <span className="w-8 h-8 rounded-full bg-purple-400 group-hover:bg-purple-300 animate-ping absolute opacity-60 pointer-events-none" />
-                <Play className="w-12 h-12 sm:w-14 sm:h-14 md:w-16 md:h-16 text-purple-200 fill-purple-400 group-hover:text-white transition drop-shadow-[0_0_20px_rgba(168,85,247,0.95)]" />
+              {/* Clean Play Triangle with responsive hover scaling and brightening */}
+              <div className="flex items-center justify-center transition-all duration-300 ease-out group-hover:scale-125 group-hover:-translate-y-1">
+                <Play className="w-10 h-10 sm:w-12 sm:h-12 text-white/70 fill-white/60 group-hover:text-white group-hover:fill-white translate-x-0.5 transition-all duration-300" />
               </div>
-              <span className="mt-3.5 text-xs sm:text-sm md:text-base font-bold tracking-[0.3em] text-white uppercase drop-shadow-[0_0_12px_rgba(168,85,247,0.8)] font-mono transition-colors duration-300 group-hover:text-purple-200">
+
+              {/* Clean MONITOR Text with letter-spacing expansion & bright highlight on hover */}
+              <span className="mt-4 text-xs sm:text-sm font-bold tracking-[0.35em] group-hover:tracking-[0.6em] text-neutral-400 group-hover:text-white uppercase font-mono transition-all duration-300 ease-out group-hover:scale-105">
                 MONITOR
               </span>
             </button>
           )}
 
-          {/* STAGE 2 & 3: Semi-Transparent Input Box (+30% length expansion when active) + Compact Connect Button */}
-          {(stage === 'EXPAND_OUT' || stage === 'INPUT_READY' || stage === 'CONNECTING') && (
+          {/* STAGE 2: Semi-Transparent Input Box (+30% length expansion when active) + Compact Connect Button */}
+          {(stage === 'EXPAND_OUT' || stage === 'INPUT_READY') && (
             <div
               className={`pointer-events-auto flex flex-col items-center px-2 animate-in fade-in zoom-in-90 duration-700 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                 isInputActive
@@ -431,7 +471,6 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                   <input
                     type="text"
                     value={streamUrl}
-                    disabled={stage === 'CONNECTING'}
                     onFocus={() => setIsInputActive(true)}
                     onBlur={() => setIsInputActive(false)}
                     onChange={(e) => setStreamUrl(e.target.value)}
@@ -450,40 +489,31 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                   {/* Upload Action */}
                   <button
                     type="button"
-                    disabled={isUploading || stage === 'CONNECTING'}
+                    disabled={isUploading}
                     onClick={(e) => {
                       e.stopPropagation();
                       fileInputRef.current?.click();
                     }}
-                    className="h-7 px-3 rounded-full bg-white/[0.14] hover:bg-white/[0.24] text-neutral-100 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                    className="h-7 px-3 rounded-full bg-white/[0.12] hover:bg-white/[0.22] text-neutral-200 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0"
                     title="Upload video file"
                   >
                     {isUploading ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-purple-300" />
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-neutral-200" />
                     ) : (
-                      <Upload className="w-3.5 h-3.5 text-purple-300" />
+                      <Upload className="w-3.5 h-3.5 text-neutral-200" />
                     )}
                     <span className="text-[11px]">Upload</span>
                   </button>
                 </div>
 
-                {/* Small Solid Connect Button */}
+                {/* Neutral Solid Connect Button */}
                 <button
                   type="submit"
-                  disabled={stage === 'CONNECTING' || !streamUrl.trim()}
-                  className="w-28 sm:w-32 h-7 sm:h-8 rounded-full bg-purple-600 hover:bg-purple-500 text-white font-semibold text-[10px] sm:text-[11px] tracking-wider uppercase transition flex items-center justify-center gap-1.5 shadow-md cursor-pointer disabled:opacity-40 active:scale-95"
+                  disabled={!streamUrl.trim()}
+                  className="w-28 sm:w-32 h-7 sm:h-8 rounded-full bg-white hover:bg-neutral-200 text-black font-semibold text-[10px] sm:text-[11px] tracking-wider uppercase transition flex items-center justify-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-40 active:scale-95"
                 >
-                  {stage === 'CONNECTING' ? (
-                    <>
-                      <RefreshCw className="w-3 h-3 animate-spin text-white" />
-                      <span>Connecting...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Radio className="w-3 h-3 text-white" />
-                      <span>Connect</span>
-                    </>
-                  )}
+                  <Radio className="w-3.5 h-3.5 text-black" />
+                  <span>Connect</span>
                 </button>
               </form>
 
@@ -497,15 +527,28 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
             </div>
           )}
 
-          {/* STAGE 4: "Connection Successful" Center Glowing Text */}
-          {stage === 'SUCCESS_TEXT' && (
-            <div className="pointer-events-auto flex flex-col items-center justify-center text-center px-2 animate-in fade-in zoom-in-95 duration-500">
-              <CheckCircle2 className="w-10 h-10 sm:w-12 sm:h-12 text-emerald-400 mb-1.5 drop-shadow-[0_0_20px_rgba(52,211,153,0.95)]" />
-              <h2 className="text-sm sm:text-base font-bold text-white tracking-widest font-mono uppercase drop-shadow">
-                Connection Successful
+          {/* STAGE 3: "CONNECTING..." Center Neutral Indicator (Rims Paused Inside) */}
+          {stage === 'CONNECTING' && (
+            <div className="pointer-events-auto flex flex-col items-center justify-center text-center px-4 animate-in fade-in duration-400">
+              <RefreshCw className="w-8 h-8 sm:w-10 sm:h-10 text-neutral-300 animate-spin mb-3" />
+              <h2 className="text-xs sm:text-sm font-bold tracking-[0.35em] text-white uppercase font-mono">
+                CONNECTING...
               </h2>
-              <p className="text-[10px] sm:text-xs text-emerald-300/80 font-mono mt-1">
-                Initializing 3D Tactical Surveillance...
+              <p className="text-[10px] sm:text-xs text-neutral-400 font-mono mt-1 tracking-wider">
+                Establishing neural video pipeline
+              </p>
+            </div>
+          )}
+
+          {/* STAGE 4: "CONNECTION SUCCESSFUL" (Initially Paused Inside, then Rims Bloom Out) */}
+          {(stage === 'SUCCESS_TEXT' || stage === 'EXPAND_OUT_SUCCESS') && (
+            <div className="pointer-events-auto flex flex-col items-center justify-center text-center px-4 animate-in fade-in zoom-in-95 duration-400">
+              <CheckCircle2 className="w-9 h-9 sm:w-11 sm:h-11 text-white mb-2" />
+              <h2 className="text-xs sm:text-sm font-bold tracking-[0.35em] text-white uppercase font-mono">
+                CONNECTION SUCCESSFUL
+              </h2>
+              <p className="text-[10px] sm:text-xs text-neutral-400 font-mono mt-1 tracking-wider">
+                Launching Tactical Surveillance Feed...
               </p>
             </div>
           )}
@@ -517,8 +560,8 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         {stage === 'INITIAL' && 'Click Monitor to Activate'}
         {stage === 'COLLAPSE_IN' && 'Calibrating Optics...'}
         {(stage === 'EXPAND_OUT' || stage === 'INPUT_READY') && 'Enter Surveillance Stream Source'}
-        {stage === 'CONNECTING' && 'Establishing Neural Video Pipeline'}
-        {stage === 'SUCCESS_TEXT' && 'Launching Live Dashboard'}
+        {stage === 'CONNECTING' && 'Establishing Neural Video Pipeline...'}
+        {(stage === 'SUCCESS_TEXT' || stage === 'EXPAND_OUT_SUCCESS') && 'Launching Live Dashboard...'}
       </div>
     </div>
   );

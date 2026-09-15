@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
 import {
-  Shield,
   Video,
   Maximize2,
   Minimize2,
@@ -34,7 +33,17 @@ import {
 } from 'lucide-react';
 import { ThreatEvent } from './types/threat';
 import { Camera } from './types/camera';
-import { saveCamera, probeStream, uploadVideoFile } from './services/api';
+import {
+  saveCamera,
+  probeStream,
+  uploadVideoFile,
+  pauseCameraStream,
+  resumeCameraStream,
+  restartCameraStream,
+  stepCameraStream,
+  seekCameraStream,
+  setCameraSpeed,
+} from './services/api';
 import { wsClient } from './services/websocket';
 import { TacticalMap3D } from './components/Border3D/TacticalMap3D';
 import { CameraLensIntro } from './components/CameraLensIntro';
@@ -83,14 +92,56 @@ export const App: React.FC = () => {
 
   // Playback & Video Controls State
   const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [isVideoEnded, setIsVideoEnded] = useState<boolean>(false);
   const [showAiOverlay, setShowAiOverlay] = useState<boolean>(true);
   const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
   const [snapshotNotice, setSnapshotNotice] = useState<string>('');
   const [workspaceMode, setWorkspaceMode] = useState<'split' | 'video' | '3d'>('split');
   const [isTargetPanelOpen, setIsTargetPanelOpen] = useState<boolean>(false);
+  const [playbackTime, setPlaybackTime] = useState<number>(0);
+  const [playbackDuration, setPlaybackDuration] = useState<number>(180);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
+  const [streamFps, setStreamFps] = useState<number>(30);
+  const isUserScrubbingRef = useRef<boolean>(false);
+  const serverSyncRef = useRef<{ serverPos: number; localTimestamp: number }>({
+    serverPos: 0,
+    localTimestamp: performance.now(),
+  });
   const liveImgRef = useRef<HTMLImageElement>(null);
   const frozenCanvasRef = useRef<HTMLCanvasElement>(null);
   const videoContainerRef = useRef<HTMLDivElement>(null);
+
+  // Silky smooth 60 FPS timeline interpolation without interval clashing/jitter
+  useEffect(() => {
+    let animId: number;
+    const updateFrame = () => {
+      if (isConnected && !isUserScrubbingRef.current) {
+        const sync = serverSyncRef.current;
+        if (isPaused) {
+          setPlaybackTime(sync.serverPos);
+        } else {
+          const deltaSec = (performance.now() - sync.localTimestamp) / 1000;
+          const projected = sync.serverPos + deltaSec * playbackSpeed;
+          const maxDur = playbackDuration > 0 ? playbackDuration : 180;
+          const bounded = Math.min(maxDur, Math.max(0, projected));
+          setPlaybackTime(bounded);
+        }
+      }
+      animId = requestAnimationFrame(updateFrame);
+    };
+    animId = requestAnimationFrame(updateFrame);
+    return () => cancelAnimationFrame(animId);
+  }, [isConnected, isPaused, playbackSpeed, playbackDuration]);
+
+  const formatTime = (secs: number): string => {
+    const s = Math.floor(secs % 60);
+    const m = Math.floor((secs / 60) % 60);
+    const h = Math.floor(secs / 3600);
+    if (h > 0) {
+      return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
 
   // Target Intelligence & Live Threats State
   const [detectedTargets, setDetectedTargets] = useState<DetectedTarget[]>([]);
@@ -135,7 +186,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Periodic polling for detected targets and snapshots (fast fallback)
+  // Periodic polling for detected targets, snapshots, and true video playback telemetry
   useEffect(() => {
     if (!isConnected) return;
     const interval = setInterval(async () => {
@@ -145,6 +196,26 @@ export const App: React.FC = () => {
           const data = await res.json();
           if (data && Array.isArray(data.targets)) {
             setDetectedTargets(data.targets);
+          }
+          if (data && data.telemetry) {
+            const t = data.telemetry;
+            if (!isUserScrubbingRef.current && typeof t.current_time === 'number') {
+              serverSyncRef.current = {
+                serverPos: t.current_time,
+                localTimestamp: performance.now(),
+              };
+            }
+            if (t.duration && t.duration > 0) {
+              setPlaybackDuration(t.duration);
+            }
+            if (t.fps && t.fps > 0) {
+              setStreamFps(Math.round(t.fps));
+            }
+            if (t.is_ended === true) {
+              setIsVideoEnded(true);
+            } else if (t.is_ended === false) {
+              setIsVideoEnded(false);
+            }
           }
         }
       } catch (err) {
@@ -174,8 +245,10 @@ export const App: React.FC = () => {
         setConnectionStatus('connected');
         setIsConnected(true);
         setIsPaused(false);
-        setStreamResolution(probeRes.resolution || '1080p');
-        setStatusMessage(probeRes.message || `Connected (${probeRes.resolution || 'Active'}).`);
+        setIsVideoEnded(false);
+        const cleanRes = probeRes.resolution && !/video\s*file/i.test(probeRes.resolution) ? probeRes.resolution : '1080p';
+        setStreamResolution(cleanRes);
+        setStatusMessage(probeRes.message || `Connected (${cleanRes}).`);
         setErrorMessage('');
         setStreamKey(Date.now());
         localStorage.setItem('ibvap_video_link', cleanSource);
@@ -294,6 +367,10 @@ export const App: React.FC = () => {
 
   const handleTogglePause = async () => {
     if (!isConnected) return;
+    if (isVideoEnded) {
+      handleReplay();
+      return;
+    }
     if (!isPaused) {
       if (liveImgRef.current && frozenCanvasRef.current) {
         const img = liveImgRef.current;
@@ -319,11 +396,36 @@ export const App: React.FC = () => {
       }
     } else {
       setIsPaused(false);
+      setStreamKey(Date.now());
       try {
         await fetch(`/api/v1/cameras/${cameraId}/resume?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' });
       } catch (err) {
         console.error('Resume request error:', err);
       }
+    }
+  };
+
+  const handleReplay = async () => {
+    setIsVideoEnded(false);
+    setIsPaused(false);
+    setPlaybackTime(0);
+    serverSyncRef.current = {
+      serverPos: 0,
+      localTimestamp: performance.now(),
+    };
+    await restartCameraStream(cameraId, rtspUrl);
+    setStreamKey(Date.now());
+  };
+
+  const handleVideoClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) {
+      return;
+    }
+    if (!isConnected) return;
+    if (isVideoEnded) {
+      handleReplay();
+    } else {
+      handleTogglePause();
     }
   };
 
@@ -374,9 +476,32 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSeek = (newTime: number) => {
+    const clamped = Math.max(0, Math.min(playbackDuration, newTime));
+    serverSyncRef.current = {
+      serverPos: clamped,
+      localTimestamp: performance.now(),
+    };
+    setPlaybackTime(clamped);
+    seekCameraStream(cameraId, clamped, rtspUrl);
+  };
+
+  const handleSpeedToggle = () => {
+    const nextSpeed = playbackSpeed === 1.0 ? 1.5 : playbackSpeed === 1.5 ? 2.0 : playbackSpeed === 2.0 ? 0.5 : 1.0;
+    setPlaybackSpeed(nextSpeed);
+    setCameraSpeed(cameraId, nextSpeed, rtspUrl);
+  };
+
   const handleRestartStream = () => {
+    setIsVideoEnded(false);
+    setPlaybackTime(0);
     setIsPaused(false);
-    fetch(`/api/v1/cameras/${cameraId}/restart?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' }).catch(() => {});
+    serverSyncRef.current = {
+      serverPos: 0,
+      localTimestamp: performance.now(),
+    };
+    restartCameraStream(cameraId, rtspUrl);
+    setStreamKey(Date.now());
   };
 
   const toggleFullscreen = () => {
@@ -403,15 +528,16 @@ export const App: React.FC = () => {
   const vehicleCount = detectedTargets.filter((t) => t.object_type.toLowerCase() !== 'person').length;
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-black text-neutral-100 flex flex-col antialiased selection:bg-neutral-800 selection:text-white relative">
-      {/* Static Lens Structure Dashboard Background */}
-      <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden z-0 opacity-60">
-        <div className="w-[180vmin] h-[180vmin] flex items-center justify-center">
+    <div className="h-screen w-screen overflow-hidden bg-black text-neutral-100 flex flex-col p-3.5 gap-3.5 antialiased selection:bg-neutral-800 selection:text-white relative">
+      {/* Static Lens Structure Dashboard Background with Soft Depth Blur */}
+      <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden z-0 opacity-70">
+        <div className="w-[180vmin] h-[180vmin] flex items-center justify-center relative">
           <img
             src={cctvLensStaticBg}
             alt="Dashboard Lens Structure"
-            className="w-full h-full object-contain pointer-events-none brightness-[0.85] contrast-[1.15]"
+            className="w-full h-full object-contain pointer-events-none brightness-[0.8] contrast-[1.2] blur-[4px] scale-105"
           />
+          <div className="absolute inset-0 bg-radial from-transparent via-black/30 to-black/85 pointer-events-none" />
         </div>
       </div>
 
@@ -428,112 +554,160 @@ export const App: React.FC = () => {
         />
       )}
 
-      {/* 1. Unified Seamless Top Bar (Brand + Global Status & View Switcher) */}
-      <header className="px-6 py-3 shrink-0 flex items-center justify-between border-b border-white/[0.08] bg-black/90 backdrop-blur-md z-50">
-        {/* Brand */}
-        <div className="flex items-center space-x-3 shrink-0">
-          <Shield className="w-5 h-5 text-white" />
-          <div className="flex items-baseline space-x-2">
-            <span className="font-bold tracking-wider text-white text-base">IBVAP</span>
-            <span className="text-[11px] text-neutral-500 font-mono tracking-widest uppercase hidden lg:inline">
-              Surveillance
-            </span>
-          </div>
+      {/* 1. Top Navbar: Completely Transparent (No Background, No Shadow) */}
+      <header className="relative h-12 px-4 bg-transparent flex items-center justify-between z-40 shrink-0 select-none">
+        {/* Brand Left: Minimal Camera Lens Logo (No Background Box, Monochrome) */}
+        <div className="flex items-center space-x-2.5 shrink-0 z-10">
+          <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 text-white/90 hover:text-white transition-colors" xmlns="http://www.w3.org/2000/svg">
+            {/* Outer CCTV Housing Rim */}
+            <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.9" />
+            {/* Stepped Bezel Ring */}
+            <circle cx="12" cy="12" r="8" stroke="currentColor" strokeWidth="0.8" strokeOpacity="0.4" strokeDasharray="1.5 1.5" />
+            {/* IR LED Array (8 minimalist dots) */}
+            <circle cx="12" cy="4.8" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="17.1" cy="6.9" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="19.2" cy="12" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="17.1" cy="17.1" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="12" cy="19.2" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="6.9" cy="17.1" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="4.8" cy="12" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            <circle cx="6.9" cy="6.9" r="0.6" fill="currentColor" fillOpacity="0.8" />
+            {/* Optical Barrel Rings */}
+            <circle cx="12" cy="12" r="5.2" stroke="currentColor" strokeWidth="1.1" strokeOpacity="0.9" />
+            <circle cx="12" cy="12" r="3.2" stroke="currentColor" strokeWidth="0.8" strokeOpacity="0.5" />
+            {/* Center Core Sensor */}
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          </svg>
+          <span className="font-bold tracking-wider text-white text-base font-mono">IBVAP</span>
         </div>
 
-        {/* Right Section: Viewport Controls, Target Panel & Status */}
-        <div className="flex items-center gap-3 shrink-0">
-          {/* Viewport Mode Switcher */}
-          <div className="flex items-center gap-0.5 text-xs text-neutral-400">
+        {/* Center: Viewport Mode Switcher (Dead-Centered at exact 50% navbar width) */}
+        <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-auto">
+          <div className="relative inline-grid grid-cols-3 w-[360px] sm:w-[400px] h-10 bg-transparent select-none">
+            {/* Moving Perfectly Rounded Transparent Lens Indicator */}
+            <div
+              className="absolute inset-y-0 w-1/3 p-0.5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none"
+              style={{
+                transform:
+                  workspaceMode === 'split'
+                    ? 'translateX(0%)'
+                    : workspaceMode === 'video'
+                    ? 'translateX(100%)'
+                    : 'translateX(200%)',
+              }}
+            >
+              {/* Perfectly Rounded 100% Transparent Crystal Lens (Zero Blur, Completely Transparent) */}
+              <div className="relative w-full h-full rounded-full bg-transparent border border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.65),0_1px_4px_rgba(0,0,0,0.5),inset_0_1.5px_2px_rgba(255,255,255,0.35),inset_0_-1.5px_2px_rgba(0,0,0,0.4)] overflow-hidden">
+                {/* Soft Top Specular Arc Highlight */}
+                <div className="absolute top-0 inset-x-4 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none" />
+                {/* Subtle Bottom Ambient Catchlight */}
+                <div className="absolute bottom-0 inset-x-5 h-[1px] bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none" />
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => setWorkspaceMode('split')}
-              className={`h-8 px-3 rounded-full font-medium transition cursor-pointer flex items-center gap-1.5 ${
-                workspaceMode === 'split'
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'hover:text-white hover:bg-white/[0.06]'
-              }`}
+              className="relative z-10 w-full h-full rounded-full text-xs transition-colors duration-300 cursor-pointer flex items-center justify-center p-0 select-none"
               title="Split Video & 3D Tactical Map"
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">Split View</span>
+              <div
+                className={`flex items-center justify-center gap-2 transition-all duration-300 ease-out origin-center ${
+                  workspaceMode === 'split'
+                    ? 'scale-[1.10] text-white font-semibold drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]'
+                    : 'scale-100 text-neutral-400 hover:text-neutral-200 opacity-80 hover:opacity-100'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="whitespace-nowrap">Split View</span>
+              </div>
             </button>
 
             <button
               type="button"
               onClick={() => setWorkspaceMode('video')}
-              className={`h-8 px-3 rounded-full font-medium transition cursor-pointer flex items-center gap-1.5 ${
-                workspaceMode === 'video'
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'hover:text-white hover:bg-white/[0.06]'
-              }`}
+              className="relative z-10 w-full h-full rounded-full text-xs transition-colors duration-300 cursor-pointer flex items-center justify-center p-0 select-none"
               title="Full Video Viewport"
             >
-              <Video className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">Live Video</span>
+              <div
+                className={`flex items-center justify-center gap-2 transition-all duration-300 ease-out origin-center ${
+                  workspaceMode === 'video'
+                    ? 'scale-[1.10] text-white font-semibold drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]'
+                    : 'scale-100 text-neutral-400 hover:text-neutral-200 opacity-80 hover:opacity-100'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5 shrink-0" />
+                <span className="whitespace-nowrap">Live Video</span>
+              </div>
             </button>
 
             <button
               type="button"
               onClick={() => setWorkspaceMode('3d')}
-              className={`h-8 px-3 rounded-full font-medium transition cursor-pointer flex items-center gap-1.5 ${
-                workspaceMode === '3d'
-                  ? 'bg-white text-black font-semibold shadow-sm'
-                  : 'hover:text-white hover:bg-white/[0.06]'
-              }`}
+              className="relative z-10 w-full h-full rounded-full text-xs transition-colors duration-300 cursor-pointer flex items-center justify-center p-0 select-none"
               title="Full 3D Tactical Map"
             >
-              <Compass className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">3D Map</span>
+              <div
+                className={`flex items-center justify-center gap-2 transition-all duration-300 ease-out origin-center ${
+                  workspaceMode === '3d'
+                    ? 'scale-[1.10] text-white font-semibold drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]'
+                    : 'scale-100 text-neutral-400 hover:text-neutral-200 opacity-80 hover:opacity-100'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5 shrink-0" />
+                <span className="whitespace-nowrap">3D Map</span>
+              </div>
             </button>
           </div>
+        </div>
 
-          <div className="h-4 w-px bg-white/10 shrink-0" />
-
-          {/* Target Intelligence Flyout Toggle Button */}
+        {/* Right Section: Symmetrical Targets & Security Status (Reserved Right Space Prevents Moving) */}
+        <div className="flex items-center justify-start gap-2 shrink-0 z-10 min-w-[210px] sm:min-w-[230px]">
+          {/* Target Intelligence Toggle Button (Symmetrical Pill) */}
           <button
             type="button"
             onClick={() => setIsTargetPanelOpen(!isTargetPanelOpen)}
-            className={`h-8 px-3 rounded-full text-xs font-medium transition cursor-pointer flex items-center gap-2 shrink-0 ${
+            className={`h-8 px-3 rounded-full text-xs font-medium transition-all duration-300 cursor-pointer flex items-center gap-2 select-none ${
               isTargetPanelOpen
-                ? 'bg-white text-black font-semibold shadow-sm'
-                : 'hover:bg-white/[0.06] text-neutral-300 hover:text-white'
+                ? 'bg-transparent border border-white/25 shadow-[0_4px_16px_rgba(0,0,0,0.65),0_1px_4px_rgba(0,0,0,0.5),inset_0_1.5px_2px_rgba(255,255,255,0.35),inset_0_-1.5px_2px_rgba(0,0,0,0.4)] text-white scale-105'
+                : 'text-neutral-400 hover:text-white hover:bg-white/[0.06]'
             }`}
             title="Toggle Target Intelligence side panel"
           >
-            <Crosshair className="w-3.5 h-3.5" />
+            <Crosshair className="w-3.5 h-3.5 shrink-0" />
             <span>Targets</span>
             <span
-              className={`w-5 h-5 rounded-full text-[10px] font-mono font-bold flex items-center justify-center tabular-nums leading-none ${
-                threatCount > 0 ? 'bg-rose-500 text-white animate-pulse' : 'bg-white/20 text-neutral-300'
+              className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center tabular-nums leading-none shrink-0 ${
+                threatCount > 0 ? 'bg-rose-500 text-white animate-pulse' : 'bg-white/15 text-neutral-300'
               }`}
             >
               {detectedTargets.length}
             </span>
           </button>
 
-          <div className="h-4 w-px bg-white/10 shrink-0" />
-
-          {/* Global Security Status - Zero Layout Shift Fixed Slot */}
-          <div className="w-24 flex items-center justify-start text-xs shrink-0 select-none">
+          {/* Global Security / Threat Status (Symmetrical Pill) */}
+          <div className="h-8 px-3 rounded-full flex items-center gap-2 text-xs select-none">
             {threatCount > 0 ? (
-              <div className="flex items-center gap-1.5 text-rose-400 font-semibold animate-pulse whitespace-nowrap">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span className="tabular-nums">{threatCount} {threatCount > 1 ? 'THREATS' : 'THREAT'}</span>
+              <div className="flex items-center gap-2 text-rose-400 font-semibold whitespace-nowrap">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                <span>{threatCount > 1 ? 'Threats' : 'Threat'}</span>
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-mono font-bold flex items-center justify-center tabular-nums leading-none bg-rose-500/25 text-rose-200 border border-rose-500/40 shrink-0">
+                  {threatCount}
+                </span>
               </div>
             ) : (
               <div className="flex items-center gap-2 text-neutral-300 whitespace-nowrap">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.5)] shrink-0" />
-                <span className="font-medium tracking-wide">SECURE</span>
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] shrink-0" />
+                <span className="font-medium text-neutral-300">Secure</span>
               </div>
             )}
           </div>
         </div>
       </header>
 
-      {/* Floating Middle-Top Notification Popup */}
+      {/* Floating Notification Popup */}
       {connectionStatus === 'failed' && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-lg bg-black/90 backdrop-blur-xl border border-rose-500/50 text-rose-200 px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-top-3">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-lg glass-panel bg-rose-950/80 border-rose-500/50 text-rose-200 px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-top-3">
           <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
           <div className="flex-1 min-w-0">
             <span className="font-semibold text-rose-300 mr-1.5">Connection Failed:</span>
@@ -551,26 +725,41 @@ export const App: React.FC = () => {
       )}
 
       {connectionStatus === 'probing' && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 max-w-lg bg-black/90 backdrop-blur-xl border border-white/20 text-neutral-200 px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-top-3">
-          <RefreshCw className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 max-w-lg glass-panel px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs animate-in fade-in slide-in-from-top-3">
+          <RefreshCw className="w-4 h-4 animate-spin text-neutral-300 shrink-0" />
           <span className="truncate">Testing connection to <span className="font-mono text-white">{rtspUrl}</span>...</span>
         </div>
       )}
 
-      {/* 2. Free-Flowing Main Workspace */}
-      <main className="flex-1 relative flex min-h-0 overflow-hidden bg-transparent z-10">
-        {/* Center Dynamic Surveillance & Tactical Viewports (Full Width, Zero Squeezing) */}
-        <div className="flex-1 flex flex-col xl:flex-row min-h-0 overflow-hidden w-full h-full">
-          {/* 1. Live Video Viewport (Visible in 'split' or 'video' mode) */}
+      {/* 2. Main Workspace: Horizontally Symmetrical Floating Glass Panels */}
+      <main className="flex-1 relative flex min-h-0 overflow-hidden bg-transparent z-10 w-full">
+        <div className="flex-1 flex flex-col lg:flex-row gap-3.5 min-h-0 w-full h-full">
+          {/* 1. Live Video Viewport Glass Panel */}
           {(workspaceMode === 'split' || workspaceMode === 'video') && (
             <section
               ref={videoContainerRef}
-              className={`flex flex-col relative overflow-hidden bg-black/40 backdrop-blur-[1px] min-h-0 ${
-                workspaceMode === 'split' ? 'flex-1 border-b xl:border-b-0 xl:border-r border-white/[0.06]' : 'flex-1'
-              }`}
+              onClick={handleVideoClick}
+              className={`flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 group ${
+                workspaceMode === 'split' ? 'flex-1' : 'w-full h-full'
+              } ${isConnected ? 'cursor-pointer select-none' : ''}`}
             >
-              {/* Main Video Surface */}
-              <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+              {/* Maximise / Minimise Button on Video Top Right Corner */}
+              {isConnected && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  className="absolute top-3.5 right-3.5 z-30 p-2 bg-transparent text-white/80 hover:text-white hover:scale-115 transition-all duration-200 cursor-pointer drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]"
+                  title={isFullscreen ? 'Minimise video (Exit Fullscreen)' : 'Maximise video (Fullscreen)'}
+                >
+                  {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+              )}
+
+              {/* Edge-to-Edge Video Surface */}
+              <div className="relative flex-1 w-full h-full flex items-center justify-center overflow-hidden">
                 {isConnected ? (
                   <>
                     {/* Continuous Real-time Video Stream */}
@@ -580,7 +769,7 @@ export const App: React.FC = () => {
                       src={`/api/v1/cameras/${cameraId}/stream?source=${encodeURIComponent(rtspUrl)}`}
                       alt={`Live stream ${cameraId}`}
                       crossOrigin="anonymous"
-                      className={`absolute inset-0 w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'} ${
+                      className={`absolute inset-0 w-full h-full object-contain ${
                         isPaused ? 'opacity-0 pointer-events-none' : 'opacity-100'
                       } z-0`}
                     />
@@ -588,10 +777,48 @@ export const App: React.FC = () => {
                     {/* Frozen Frame Canvas */}
                     <canvas
                       ref={frozenCanvasRef}
-                      className={`absolute inset-0 w-full h-full ${fitMode === 'cover' ? 'object-cover' : 'object-contain'} ${
+                      className={`absolute inset-0 w-full h-full object-contain ${
                         isPaused ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none -z-10'
                       }`}
                     />
+
+                    {/* Center Hover Controls: Pause / Play on Hover & Replay when Video is over */}
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+                      {isVideoEnded ? (
+                        /* Video Ended Replay Button (No Background) */
+                        <div className="pointer-events-auto flex flex-col items-center gap-1 select-none animate-fade-in">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleReplay();
+                            }}
+                            className="group/replay flex items-center justify-center p-2 text-white hover:text-emerald-400 transition-all duration-300 hover:scale-125 cursor-pointer drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]"
+                            title="Replay Video"
+                          >
+                            <RotateCcw className="w-9 h-9 group-hover/replay:rotate-[-45deg] transition-transform duration-300" />
+                          </button>
+                          <span className="text-[11px] font-mono font-bold text-white tracking-widest uppercase drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+                            REPLAY
+                          </span>
+                        </div>
+                      ) : (
+                        /* Center Hover Pause / Play Glass Pill */
+                        <div
+                          className={`w-14 h-14 rounded-full flex items-center justify-center glass-pill bg-black/50 border border-white/25 text-white transition-all duration-300 backdrop-blur-md shadow-2xl ${
+                            isPaused
+                              ? 'opacity-100 scale-100'
+                              : 'opacity-0 group-hover:opacity-100 scale-95 group-hover:scale-100'
+                          }`}
+                        >
+                          {isPaused ? (
+                            <Play className="w-6 h-6 text-emerald-400 fill-emerald-400 translate-x-0.5" />
+                          ) : (
+                            <Pause className="w-6 h-6 text-white" />
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </>
                 ) : (
                   /* Clean Minimal Standby Screen */
@@ -605,199 +832,23 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {/* Top Floating Telemetry Overlay (Transparent) */}
-                <div className="absolute top-5 left-6 right-6 flex items-center justify-between pointer-events-none z-20">
-                  <div className="flex items-center space-x-3">
-                    <span className="font-bold text-white text-sm tracking-wider font-mono drop-shadow">
-                      {cameraId}
-                    </span>
-                    {isConnected && (
-                      <span
-                        className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono ${
-                          isPaused ? 'bg-amber-950/80 text-amber-300' : 'bg-emerald-950/80 text-emerald-300'
-                        }`}
-                      >
-                        {isPaused ? 'PAUSED' : 'LIVE'}
-                      </span>
-                    )}
-                    {isConnected && (
-                      <span className="text-xs text-neutral-400 drop-shadow font-mono hidden sm:inline">
-                        {streamResolution || '1080p'} • {isPaused ? '0 FPS' : '60 FPS'}
-                      </span>
-                    )}
+                {/* Snapshot Notice (Toast) */}
+                {snapshotNotice && (
+                  <div className="absolute top-5 right-5 z-20 glass-pill bg-white text-black px-3.5 py-1.5 rounded-full text-xs font-semibold shadow-xl pointer-events-auto animate-fade-in">
+                    {snapshotNotice}
                   </div>
-
-                  {snapshotNotice && (
-                    <div className="bg-white text-black px-3 py-1 rounded text-xs font-semibold shadow-lg pointer-events-auto animate-fade-in">
-                      {snapshotNotice}
-                    </div>
-                  )}
-                </div>
-
-                {/* Bottom Floating Controls (Stream Command Bar + Playback Controls Side-by-Side) */}
-                <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-2.5 z-30 max-w-[95%] w-auto select-none pointer-events-auto">
-                  {/* Stream Command Pill */}
-                  <form
-                    onSubmit={handleConnectStream}
-                    className="h-9 bg-black/85 backdrop-blur-xl border border-white/10 hover:border-white/20 focus-within:border-white/30 rounded-full px-3 flex items-center gap-2.5 shadow-2xl transition"
-                  >
-                    {/* Camera Tag */}
-                    <div className="flex items-center shrink-0">
-                      <input
-                        type="text"
-                        value={cameraId}
-                        onChange={(e) => setCameraId(e.target.value.toUpperCase())}
-                        placeholder="CAM-01"
-                        className="w-14 h-7 bg-transparent text-xs text-white placeholder-neutral-500 font-mono font-semibold focus:outline-none py-0 leading-none"
-                      />
-                    </div>
-
-                    <div className="h-4 w-px bg-white/15 shrink-0 self-center" />
-
-                    {/* Stream URL Input */}
-                    <div className="flex-1 flex items-center min-w-[170px] sm:min-w-[220px] md:min-w-[280px]">
-                      <input
-                        type="text"
-                        value={rtspUrl}
-                        onChange={(e) => setRtspUrl(e.target.value)}
-                        placeholder="RTSP URL, video file, or 0 for webcam"
-                        className="w-full h-7 bg-transparent px-1 text-xs text-white placeholder-neutral-500 focus:outline-none font-mono py-0 leading-none"
-                      />
-                    </div>
-
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="video/mp4,video/avi,video/mkv,video/mov,video/webm"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
-
-                    {/* Upload Button */}
-                    <button
-                      type="button"
-                      disabled={isUploading || isConnecting}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="h-7 px-2.5 rounded-full hover:bg-white/10 text-neutral-400 hover:text-white text-xs font-medium transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0 self-center leading-none"
-                      title="Upload video file"
-                    >
-                      {isUploading ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      ) : (
-                        <Upload className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span className="hidden sm:inline text-[11px] leading-none">Upload</span>
-                    </button>
-
-                    {/* Connect / Disconnect Action Button */}
-                    {isConnected ? (
-                      <button
-                        type="button"
-                        onClick={handleDisconnectStream}
-                        className="h-7 px-3 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 hover:text-rose-200 text-xs font-medium transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 self-center leading-none"
-                        title="Disconnect Stream"
-                      >
-                        <Power className="w-3.5 h-3.5 shrink-0" />
-                        <span className="leading-none">Disconnect</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="submit"
-                        disabled={isConnecting || isUploading || !rtspUrl.trim()}
-                        className="h-7 px-3.5 rounded-full bg-white hover:bg-neutral-200 text-black text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0 self-center leading-none"
-                      >
-                        {isConnecting ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-black shrink-0" />
-                        ) : (
-                          <Radio className="w-3.5 h-3.5 text-black shrink-0" />
-                        )}
-                        <span className="leading-none">Connect</span>
-                      </button>
-                    )}
-                  </form>
-
-                  {/* Playback Controls Pill (Beside Stream Form when Connected) */}
-                  {isConnected && (
-                    <div className="h-9 bg-black/85 backdrop-blur-xl border border-white/10 rounded-full px-3.5 flex items-center space-x-3 shadow-2xl shrink-0">
-                      <button
-                        type="button"
-                        onClick={handleTogglePause}
-                        className="text-neutral-300 hover:text-white transition cursor-pointer p-1"
-                        title={isPaused ? 'Play' : 'Pause'}
-                      >
-                        {isPaused ? <Play className="w-4 h-4 text-emerald-400" /> : <Pause className="w-4 h-4" />}
-                      </button>
-
-                      {isPaused && (
-                        <button
-                          type="button"
-                          onClick={handleStepFrame}
-                          className="text-neutral-400 hover:text-white transition cursor-pointer p-1"
-                          title="Step frame"
-                        >
-                          <SkipForward className="w-4 h-4" />
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={handleRestartStream}
-                        className="text-neutral-400 hover:text-white transition cursor-pointer p-1"
-                        title="Restart stream"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={handleTakeSnapshot}
-                        className="text-neutral-400 hover:text-white transition cursor-pointer p-1"
-                        title="Take snapshot"
-                      >
-                        <CameraIcon className="w-4 h-4" />
-                      </button>
-
-                      <div className="w-px h-4 bg-white/10" />
-
-                      <button
-                        type="button"
-                        onClick={() => setShowAiOverlay(!showAiOverlay)}
-                        className={`text-xs transition cursor-pointer p-1 flex items-center space-x-1.5 ${
-                          showAiOverlay ? 'text-emerald-400 font-medium' : 'text-neutral-500 hover:text-neutral-300'
-                        }`}
-                        title="Toggle boxes"
-                      >
-                        {showAiOverlay ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-                        <span className="text-xs">Boxes</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setFitMode(fitMode === 'contain' ? 'cover' : 'contain')}
-                        className="text-neutral-400 hover:text-white transition cursor-pointer p-1 text-xs font-mono"
-                        title="Toggle fit/cover"
-                      >
-                        {fitMode === 'contain' ? 'Fit' : 'Fill'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={toggleFullscreen}
-                        className="text-neutral-400 hover:text-white transition cursor-pointer p-1"
-                        title="Fullscreen"
-                      >
-                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  )}
-                </div>
+                )}
               </div>
             </section>
           )}
 
-          {/* 2. Real-Time 3D Tactical Map (Visible in 'split' or '3d' mode) */}
+          {/* 2. Real-Time 3D Tactical Map Glass Panel (Symmetrical to Live Video) */}
           {(workspaceMode === 'split' || workspaceMode === '3d') && (
-            <section className="flex-1 flex flex-col relative overflow-hidden bg-[#000000] min-h-0">
+            <section
+              className={`flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 ${
+                workspaceMode === 'split' ? 'flex-1' : 'w-full h-full'
+              }`}
+            >
               <TacticalMap3D
                 isConnected={isConnected}
                 videoSource={rtspUrl}
@@ -811,13 +862,13 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        {/* 3. Floating Flyout Side Panel: Target Intelligence (Renders Above Windows) */}
+        {/* 3. Floating Flyout Side Drawer: Target Intelligence */}
         {isTargetPanelOpen && (
-          <aside className="absolute top-0 right-0 bottom-0 w-96 md:w-[420px] flex flex-col bg-black/95 backdrop-blur-2xl border-l border-white/10 shadow-2xl z-50 animate-slide-left min-h-0">
+          <aside className="absolute top-0 right-0 bottom-0 w-96 md:w-[420px] rounded-2xl glass-panel bg-black/80 backdrop-blur-3xl border border-white/15 shadow-[0_25px_60px_rgba(0,0,0,0.85)] z-50 flex flex-col overflow-hidden animate-slide-left min-h-0">
             {/* Feed Header with Close Button */}
-            <div className="px-6 py-4 flex items-center justify-between border-b border-white/[0.06] shrink-0">
+            <div className="px-6 py-4 flex items-center justify-between border-b border-white/[0.08] shrink-0">
               <div className="flex items-center space-x-2">
-                <Crosshair className="w-4 h-4 text-cyan-400" />
+                <Crosshair className="w-4 h-4 text-white" />
                 <span className="font-semibold text-white text-xs tracking-wider uppercase">Target Intelligence</span>
                 <span className="text-[11px] font-mono text-neutral-400">({detectedTargets.length} active)</span>
               </div>
@@ -833,7 +884,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* Seamless Category Filters */}
-            <div className="px-6 py-3 border-b border-white/[0.06] flex items-center space-x-3 text-xs shrink-0 overflow-x-auto">
+            <div className="px-6 py-3 border-b border-white/[0.08] flex items-center space-x-3 text-xs shrink-0 overflow-x-auto">
               <button
                 onClick={() => setTargetFilter('all')}
                 className={`text-xs pb-1 transition cursor-pointer border-b-2 ${
@@ -887,15 +938,15 @@ export const App: React.FC = () => {
                     <div
                       key={target.track_id}
                       onClick={() => setSelectedTargetId(target.track_id)}
-                      className={`p-3.5 rounded-xl transition cursor-pointer ${
+                      className={`p-3.5 rounded-xl transition cursor-pointer glass-card ${
                         isElevated
-                          ? 'bg-rose-950/20 hover:bg-rose-950/30'
-                          : 'hover:bg-white/[0.04]'
-                      } ${selectedTargetId === target.track_id ? 'bg-white/[0.08]' : ''}`}
+                          ? 'bg-rose-950/25 hover:bg-rose-950/40 border-rose-500/30'
+                          : 'hover:bg-white/[0.08]'
+                      } ${selectedTargetId === target.track_id ? 'bg-white/[0.12] border-white/25' : ''}`}
                     >
                       <div className="flex items-start space-x-3.5">
                         {/* Avatar Thumbnail */}
-                        <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-neutral-900 flex items-center justify-center">
+                        <div className="relative w-12 h-12 rounded-lg overflow-hidden shrink-0 bg-neutral-900 flex items-center justify-center border border-white/10">
                           {target.thumbnail ? (
                             <img
                               src={target.thumbnail}
@@ -966,7 +1017,7 @@ export const App: React.FC = () => {
             </div>
 
             {/* Simple Bottom Telemetry Info */}
-            <div className="px-6 py-3.5 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-neutral-500 shrink-0">
+            <div className="px-6 py-3.5 border-t border-white/[0.08] flex items-center justify-between text-[11px] text-neutral-500 shrink-0">
               <span>Rules Engine: Active</span>
               <span className="text-neutral-400 font-mono">
                 {threatCount > 0 ? `${threatCount} Threat Alert(s)` : 'Perimeter Nominal'}
@@ -975,6 +1026,117 @@ export const App: React.FC = () => {
           </aside>
         )}
       </main>
+
+      {/* 3. Global Floating Footer: Completely Transparent (No Background, No Border) */}
+      <footer className="h-10 px-4 bg-transparent z-30 shrink-0 flex items-center justify-center max-w-full select-none pointer-events-auto">
+        <div className="bg-transparent px-2 py-1 flex items-center w-full max-w-4xl border-none">
+          {/* Camera Info Tag, Live/Recorded Status Text (No Box/Border), True FPS, URL & Upload */}
+          <form
+            onSubmit={handleConnectStream}
+            className="flex items-center gap-3 w-full justify-between"
+          >
+            {/* Camera Tag */}
+            <div className="flex items-center shrink-0">
+              <input
+                type="text"
+                value={cameraId}
+                onChange={(e) => setCameraId(e.target.value.toUpperCase())}
+                placeholder="CAM-01"
+                className="w-14 h-7 bg-transparent text-xs text-white placeholder-neutral-500 font-mono font-bold focus:outline-none py-0 leading-none"
+              />
+            </div>
+
+            {/* Live / Recorded Status Tag (Text Only, No Border, No Background) & True FPS */}
+            {isConnected && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={`text-[11px] font-bold font-mono tracking-wider ${
+                    rtspUrl.toLowerCase().startsWith('rtsp://') ||
+                    rtspUrl.toLowerCase().startsWith('rtsps://') ||
+                    rtspUrl.trim() === '0' ||
+                    rtspUrl.trim() === '1'
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  {rtspUrl.toLowerCase().startsWith('rtsp://') ||
+                  rtspUrl.toLowerCase().startsWith('rtsps://') ||
+                  rtspUrl.trim() === '0' ||
+                  rtspUrl.trim() === '1'
+                    ? 'LIVE'
+                    : 'RECORDED'}
+                </span>
+                <span className="text-[11px] text-neutral-400 font-mono">
+                  • {isPaused ? '0 FPS' : `${streamFps} FPS`}
+                </span>
+              </div>
+            )}
+
+            <div className="h-4 w-px bg-white/15 shrink-0 self-center" />
+
+            {/* Stream URL Input */}
+            <div className="flex-1 flex items-center min-w-[140px] sm:min-w-[200px] md:min-w-[320px]">
+              <input
+                type="text"
+                value={rtspUrl}
+                onChange={(e) => setRtspUrl(e.target.value)}
+                placeholder="RTSP URL, video link, or 0 for webcam"
+                className="w-full h-7 bg-transparent px-1 text-xs text-white placeholder-neutral-500 focus:outline-none font-mono py-0 leading-none"
+              />
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/mp4,video/avi,video/mkv,video/mov,video/webm"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+
+            {/* Upload Button */}
+            <button
+              type="button"
+              disabled={isUploading || isConnecting}
+              onClick={() => fileInputRef.current?.click()}
+              className="h-7 px-2.5 rounded-full hover:bg-white/10 text-neutral-400 hover:text-white text-xs font-medium transition cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 shrink-0 self-center leading-none"
+              title="Upload video"
+            >
+              {isUploading ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : (
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline text-[11px] leading-none">Upload</span>
+            </button>
+
+            {/* Connect / Disconnect Action Button */}
+            {isConnected ? (
+              <button
+                type="button"
+                onClick={handleDisconnectStream}
+                className="h-7 px-3.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 hover:text-rose-200 border border-rose-500/30 text-xs font-medium transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0 self-center leading-none"
+                title="Disconnect Stream"
+              >
+                <Power className="w-3.5 h-3.5 shrink-0" />
+                <span className="leading-none">Disconnect</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={isConnecting || isUploading || !rtspUrl.trim()}
+                className="h-7 px-3.5 rounded-full bg-white hover:bg-neutral-200 text-black text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0 self-center leading-none shadow-md"
+              >
+                {isConnecting ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-black shrink-0" />
+                ) : (
+                  <Radio className="w-3.5 h-3.5 text-black shrink-0" />
+                )}
+                <span className="leading-none">Connect</span>
+              </button>
+            )}
+          </form>
+        </div>
+      </footer>
     </div>
   );
 };

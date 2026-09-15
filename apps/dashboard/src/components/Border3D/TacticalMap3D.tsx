@@ -206,8 +206,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
     // 1. Scene
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x02040a);
-    scene.fog = new THREE.FogExp2(0x02040a, 0.012);
+    scene.background = null;
     sceneRef.current = scene;
 
     // 2. Camera
@@ -216,14 +215,15 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     camera.lookAt(0, 0, -4);
     cameraRef.current = camera;
 
-    // 3. Optimized Renderer
+    // 3. Optimized Transparent WebGL Renderer
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha: false,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setClearColor(0x000000, 0);
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
@@ -238,24 +238,28 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     controls.maxDistance = 140;
     controlsRef.current = controls;
 
-    // 5. Lighting
-    const ambientLight = new THREE.AmbientLight(0x1e293b, 2.8);
+    // 5. Lighting (Neutral crisp lighting)
+    const ambientLight = new THREE.AmbientLight(0xffffff, 1.8);
     scene.add(ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(0x38bdf8, 2.2);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.8);
     dirLight.position.set(20, 45, 20);
     scene.add(dirLight);
 
-    // 6. Ground Tactical Grid
+    // 6. Ground Tactical Grid (Neutral floating grid)
     const groundGeo = new THREE.PlaneGeometry(140, 140, 1, 1);
-    const groundMat = new THREE.MeshBasicMaterial({ color: 0x030712 });
+    const groundMat = new THREE.MeshBasicMaterial({
+      color: 0x0a0a0a,
+      transparent: true,
+      opacity: 0.55,
+    });
     const groundMesh = new THREE.Mesh(groundGeo, groundMat);
     groundMesh.rotation.x = -Math.PI / 2;
     groundMesh.position.y = -0.01;
     scene.add(groundMesh);
     groundPlaneRef.current = groundMesh;
 
-    const gridHelper = new THREE.GridHelper(140, 70, 0x0284c7, 0x0f172a);
+    const gridHelper = new THREE.GridHelper(140, 70, 0x525252, 0x262626);
     gridHelper.position.y = 0.01;
     scene.add(gridHelper);
 
@@ -984,7 +988,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   };
 
   return (
-    <div className={`relative w-full h-full bg-black overflow-hidden select-none ${className}`}>
+    <div className={`relative w-full h-full bg-transparent overflow-hidden select-none ${className}`}>
       <div
         ref={mountRef}
         className={`w-full h-full touch-none select-none ${
@@ -996,32 +1000,59 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         }`}
       />
 
-      <div className="absolute top-4 right-5 flex items-center space-x-2 z-20">
-        <div className="bg-black/80 backdrop-blur-md rounded-full border border-white/10 p-1 flex items-center space-x-1 text-xs shadow-lg">
+      <div className="absolute top-5 right-5 flex items-center space-x-3 z-20">
+        {/* 2D / 3D Mode Switcher (2-Column Grid Geometry with Moving Transparent Optical Lens) */}
+        <div className="relative inline-grid grid-cols-2 w-[210px] h-9 bg-transparent select-none">
+          {/* Moving Perfectly Rounded Transparent Lens Indicator */}
+          <div
+            className="absolute inset-y-0 w-1/2 p-0.5 transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none"
+            style={{
+              transform: viewPreset === '2d' ? 'translateX(0%)' : 'translateX(100%)',
+            }}
+          >
+            {/* Perfectly Rounded Transparent Lens Rim */}
+            <div className="relative w-full h-full rounded-full bg-transparent border border-white/20 shadow-[0_4px_16px_rgba(0,0,0,0.65),0_1px_4px_rgba(0,0,0,0.5),inset_0_1.5px_2px_rgba(255,255,255,0.35),inset_0_-1.5px_2px_rgba(0,0,0,0.4)] overflow-hidden">
+              {/* Soft Top Specular Arc Highlight */}
+              <div className="absolute top-0 inset-x-3 h-[1px] bg-gradient-to-r from-transparent via-white/50 to-transparent pointer-events-none" />
+              {/* Subtle Bottom Ambient Catchlight */}
+              <div className="absolute bottom-0 inset-x-4 h-[1px] bg-gradient-to-r from-transparent via-white/15 to-transparent pointer-events-none" />
+            </div>
+          </div>
+
           <button
             type="button"
             onClick={() => applyViewPreset('2d')}
-            className={`px-3.5 py-1 rounded-full font-medium transition cursor-pointer ${
-              viewPreset === '2d'
-                ? 'bg-white text-black font-semibold shadow'
-                : 'text-neutral-400 hover:text-white'
-            }`}
+            className="relative z-10 w-full h-full rounded-full text-xs transition-colors duration-300 cursor-pointer flex items-center justify-center p-0 select-none"
           >
-            2D Top
+            <span
+              className={`transition-all duration-300 ease-out origin-center ${
+                viewPreset === '2d'
+                  ? 'scale-[1.10] text-white font-semibold drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]'
+                  : 'scale-100 text-neutral-400 hover:text-neutral-200 opacity-80 hover:opacity-100'
+              }`}
+            >
+              2D Top
+            </span>
           </button>
+
           <button
             type="button"
             onClick={() => applyViewPreset('3d')}
-            className={`px-3.5 py-1 rounded-full font-medium transition cursor-pointer ${
-              viewPreset === '3d'
-                ? 'bg-white text-black font-semibold shadow'
-                : 'text-neutral-400 hover:text-white'
-            }`}
+            className="relative z-10 w-full h-full rounded-full text-xs transition-colors duration-300 cursor-pointer flex items-center justify-center p-0 select-none"
           >
-            3D Tactical
+            <span
+              className={`transition-all duration-300 ease-out origin-center ${
+                viewPreset === '3d'
+                  ? 'scale-[1.10] text-white font-semibold drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]'
+                  : 'scale-100 text-neutral-400 hover:text-neutral-200 opacity-80 hover:opacity-100'
+              }`}
+            >
+              3D Tactical
+            </span>
           </button>
         </div>
 
+        {/* Draw Fence Button (Lens appears when active) */}
         <button
           type="button"
           onClick={() => {
@@ -1030,10 +1061,10 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
             setFencePointA(null);
             setSelectedFenceId(null);
           }}
-          className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer flex items-center space-x-2 shadow-lg ${
+          className={`h-9 px-4 rounded-full text-xs font-medium transition-all duration-300 cursor-pointer flex items-center space-x-2 select-none ${
             isDrawingFence
-              ? 'bg-sky-500 text-white animate-pulse'
-              : 'bg-black/80 backdrop-blur-md text-white border border-white/10 hover:bg-white/10'
+              ? 'bg-transparent border border-sky-400/60 shadow-[0_4px_16px_rgba(14,165,233,0.4),inset_0_1.5px_2px_rgba(255,255,255,0.4)] text-sky-300 scale-105 animate-pulse'
+              : 'text-neutral-400 hover:text-white hover:bg-white/[0.06]'
           }`}
         >
           <Edit3 className="w-3.5 h-3.5" />
@@ -1047,7 +1078,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
               setFences((prev) => prev.filter((f) => f.id !== selectedFenceId));
               setSelectedFenceId(null);
             }}
-            className="p-1.5 rounded-full bg-rose-500/80 hover:bg-rose-600 text-white transition cursor-pointer shadow-lg"
+            className="p-2 rounded-full bg-rose-500/80 hover:bg-rose-600 text-white transition cursor-pointer shadow-lg"
             title="Delete Selected Fence"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -1056,8 +1087,8 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       </div>
 
       {isDrawingFence && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 bg-sky-950/90 border border-sky-400/40 text-sky-200 px-4 py-2 rounded-xl text-xs font-medium backdrop-blur-md shadow-2xl flex items-center space-x-2.5 z-20 animate-fade-in">
-          <Edit3 className="w-4 h-4 text-sky-400 animate-spin" />
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 bg-black/60 text-white px-5 py-2.5 rounded-2xl text-xs font-medium backdrop-blur-xl shadow-2xl flex items-center space-x-2.5 z-20 animate-fade-in pointer-events-none select-none">
+          <Edit3 className="w-4 h-4 text-sky-400 animate-pulse" />
           <span>
             {drawStep === 0
               ? 'Step 1: Click anywhere on the 3D ground grid to place the Start Post'

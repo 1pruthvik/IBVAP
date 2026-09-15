@@ -138,4 +138,46 @@ export const uploadVideoFile = async (
   }
 };
 
+export const pauseCameraStream = async (cameraId: string, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/pause?source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/pause`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
+export const resumeCameraStream = async (cameraId: string, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/resume?source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/resume`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
+export const restartCameraStream = async (cameraId: string, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/restart?source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/restart`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
+export const stepCameraStream = async (cameraId: string, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/step?source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/step`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
+export const seekCameraStream = async (cameraId: string, seconds: number, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/seek?seconds=${seconds}&source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/seek?seconds=${seconds}`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
+export const setCameraSpeed = async (cameraId: string, speed: number, source?: string) => {
+  const url = source
+    ? `${API_BASE_URL}/cameras/${cameraId}/speed?speed=${speed}&source=${encodeURIComponent(source)}`
+    : `${API_BASE_URL}/cameras/${cameraId}/speed?speed=${speed}`;
+  return fetch(url, { method: 'POST' }).then((r) => r.json()).catch(() => ({}));
+};
+
 
