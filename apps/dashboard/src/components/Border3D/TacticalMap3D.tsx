@@ -6,7 +6,7 @@ import {
   Trash2,
   AlertTriangle
 } from 'lucide-react';
-import { DetectedTarget } from '../../App';
+import { DetectedTarget, CameraItem } from '../../App';
 
 export interface VirtualFencePoint {
   x: number;
@@ -23,6 +23,7 @@ export interface VirtualFence {
 
 export interface TacticalMap3DProps {
   targets: DetectedTarget[];
+  cameras?: CameraItem[];
   activeCameraId?: string;
   isConnected?: boolean;
   videoSource?: string;
@@ -47,6 +48,7 @@ interface TargetKinematicState {
 
 export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   targets,
+  cameras,
   activeCameraId = 'CAM-01',
   isConnected = false,
   videoSource = '',
@@ -219,10 +221,10 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
-      powerPreference: 'high-performance',
+      powerPreference: 'default',
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.2));
     renderer.setClearColor(0x000000, 0);
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -266,10 +268,19 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     scene.add(cameraRigGroup.current);
     scene.add(previewFenceGroup.current);
 
-    // 8. Super-Smooth 60 FPS Kinematics Render Loop (Zero-Jank / Lightweight)
+    // 8. Super-Smooth Kinematics Render Loop with GPU Pacing
     let clock = new THREE.Clock();
-    const animate = () => {
+    let lastRenderTime = 0;
+    const minFrameInterval = 1000 / 45; // 45 FPS provides buttery smooth motion while reducing laptop GPU overhead
+
+    const animate = (time: number) => {
       animFrameRef.current = requestAnimationFrame(animate);
+
+      if (time - lastRenderTime < minFrameInterval) {
+        return;
+      }
+      lastRenderTime = time;
+
       const dt = Math.min(clock.getDelta(), 0.05);
       const now = Date.now();
 
@@ -301,7 +312,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       controls.update();
       renderer.render(scene, camera);
     };
-    animate();
+    animFrameRef.current = requestAnimationFrame(animate);
 
     const handleResize = () => {
       if (!container || !rendererRef.current || !cameraRef.current) return;
@@ -522,124 +533,186 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     };
   }, [getGroundPoint]);
 
-  // Dynamically Render Camera Rig & Inferred Recording Footprint Boundary ONLY when footage is connected
+  // Dynamically Render All Registered Cameras & Inferred Coverage Footprints on the Unified 3D Map
   useEffect(() => {
     if (!sceneRef.current) return;
     cameraRigGroup.current.clear();
 
-    if (!isConnected) {
-      return;
-    }
-
-    // Camera 3D Origin & Orientation inferred from footage perspective
-    const camOrigin = new THREE.Vector3(0, 10.5, -28);
-    const frustumTarget = new THREE.Vector3(0, 0, 6);
-
-    // 1. Sleek Surveillance Camera Model
-    const poleGeo = new THREE.CylinderGeometry(0.22, 0.32, 10.5, 12);
-    const poleMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      metalness: 0.8,
-      roughness: 0.2,
-    });
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(camOrigin.x, 5.25, camOrigin.z);
-    cameraRigGroup.current.add(pole);
-
-    const mountArmGeo = new THREE.BoxGeometry(0.3, 0.3, 1.2);
-    const mountArmMat = new THREE.MeshStandardMaterial({ color: 0x1e293b });
-    const mountArm = new THREE.Mesh(mountArmGeo, mountArmMat);
-    mountArm.position.set(camOrigin.x, 10.2, camOrigin.z + 0.5);
-    cameraRigGroup.current.add(mountArm);
-
-    const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.6);
-    const camHeadMat = new THREE.MeshStandardMaterial({
-      color: 0x0284c7,
-      metalness: 0.9,
-      roughness: 0.1,
-    });
-    const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
-    camHead.position.copy(camOrigin);
-    camHead.lookAt(frustumTarget);
-    cameraRigGroup.current.add(camHead);
-
-    const lensGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.3, 16);
-    const lensMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-    const lens = new THREE.Mesh(lensGeo, lensMat);
-    lens.rotation.x = Math.PI / 2;
-    lens.position.set(0, 0, 0.85);
-    camHead.add(lens);
-
-    // 2. Inferred Ground Footage Recording Footprint
-    const pTL = new THREE.Vector3(-14.4, 0.02, -25.28);
-    const pTR = new THREE.Vector3(14.4, 0.02, -25.28);
-    const pBR = new THREE.Vector3(34.0, 0.02, 10.0);
-    const pBL = new THREE.Vector3(-34.0, 0.02, 10.0);
-
-    // Ground FOV Outline (Coverage Boundary)
-    const fovLoopGeo = new THREE.BufferGeometry().setFromPoints([pTL, pTR, pBR, pBL, pTL]);
-    const fovLoopMat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.85,
-    });
-    const fovLoop = new THREE.Line(fovLoopGeo, fovLoopMat);
-    cameraRigGroup.current.add(fovLoop);
-
-    // Ground FOV Shaded Footprint (Translucent Field-of-View Quad)
-    const fovQuadGeo = new THREE.BufferGeometry();
-    const vertices = new Float32Array([
-      pTL.x, pTL.y, pTL.z,
-      pTR.x, pTR.y, pTR.z,
-      pBR.x, pBR.y, pBR.z,
-
-      pTL.x, pTL.y, pTL.z,
-      pBR.x, pBR.y, pBR.z,
-      pBL.x, pBL.y, pBL.z,
-    ]);
-    fovQuadGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    fovQuadGeo.computeVertexNormals();
-    const fovQuadMat = new THREE.MeshBasicMaterial({
-      color: 0x0284c7,
-      transparent: true,
-      opacity: 0.07,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const fovQuad = new THREE.Mesh(fovQuadGeo, fovQuadMat);
-    cameraRigGroup.current.add(fovQuad);
-
-    // Optical Sight Frustum Rays from Camera Lens to Ground Border Corners
-    const rayPoints = [
-      camOrigin, pTL,
-      camOrigin, pTR,
-      camOrigin, pBR,
-      camOrigin, pBL,
+    const cameraList = cameras && cameras.length > 0 ? cameras : [
+      { id: 'CAM-01', name: 'Sector 1 - Perimeter 4K', url: '' },
+      { id: 'CAM-02', name: 'Sector 2 - Checkpoint Gate', url: '' },
+      { id: 'CAM-03', name: 'Sector 3 - Night Thermal', url: '' },
+      { id: 'CAM-04', name: 'Sector 4 - Tactical HD', url: '' },
     ];
-    const rayGeo = new THREE.BufferGeometry().setFromPoints(rayPoints);
-    const rayMat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.35,
-    });
-    const frustumRays = new THREE.LineSegments(rayGeo, rayMat);
-    cameraRigGroup.current.add(frustumRays);
 
-    // Boundary Corner Tactical Pins
-    [pTL, pTR, pBR, pBL].forEach((pt) => {
-      const pinGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.0, 8);
-      const pinMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    // Tactical Non-Neon Color Palette (Muted, Surveillance-Grade)
+    const PALETTE = [
+      { color: 0x3b82f6, poleColor: 0x1e3a8a, label: '#3b82f6' }, // Muted Steel Blue
+      { color: 0x059669, poleColor: 0x064e3b, label: '#059669' }, // Muted Forest Emerald
+      { color: 0xb45309, poleColor: 0x78350f, label: '#b45309' }, // Muted Amber Bronze
+      { color: 0x6d28d9, poleColor: 0x4c1d95, label: '#6d28d9' }, // Muted Slate Iris
+      { color: 0x0f766e, poleColor: 0x134e4a, label: '#0f766e' }, // Muted Deep Teal
+      { color: 0x991b1b, poleColor: 0x450a0a, label: '#991b1b' }, // Muted Crimson Earth
+    ];
+
+    const PRESETS = [
+      {
+        origin: new THREE.Vector3(0, 10.5, -28),
+        target: new THREE.Vector3(0, 0, 4),
+        pTL: new THREE.Vector3(-14.4, 0.02, -25.28),
+        pTR: new THREE.Vector3(14.4, 0.02, -25.28),
+        pBR: new THREE.Vector3(34.0, 0.02, 10.0),
+        pBL: new THREE.Vector3(-34.0, 0.02, 10.0),
+      },
+      {
+        origin: new THREE.Vector3(26, 10.5, -8),
+        target: new THREE.Vector3(2, 0, 2),
+        pTL: new THREE.Vector3(22.0, 0.02, -18.0),
+        pTR: new THREE.Vector3(30.0, 0.02, 2.0),
+        pBR: new THREE.Vector3(4.0, 0.02, 20.0),
+        pBL: new THREE.Vector3(-4.0, 0.02, 0.0),
+      },
+      {
+        origin: new THREE.Vector3(-26, 10.5, -8),
+        target: new THREE.Vector3(-2, 0, 2),
+        pTL: new THREE.Vector3(-30.0, 0.02, 2.0),
+        pTR: new THREE.Vector3(-22.0, 0.02, -18.0),
+        pBR: new THREE.Vector3(4.0, 0.02, 0.0),
+        pBL: new THREE.Vector3(-4.0, 0.02, 20.0),
+      },
+      {
+        origin: new THREE.Vector3(0, 10.5, 24),
+        target: new THREE.Vector3(0, 0, -4),
+        pTL: new THREE.Vector3(18.0, 0.02, 22.0),
+        pTR: new THREE.Vector3(-18.0, 0.02, 22.0),
+        pBR: new THREE.Vector3(-30.0, 0.02, -8.0),
+        pBL: new THREE.Vector3(30.0, 0.02, -8.0),
+      },
+    ];
+
+    cameraList.forEach((cam, idx) => {
+      const isCurrentActive = cam.id === activeCameraId;
+      const theme = PALETTE[idx % PALETTE.length];
+      const preset = PRESETS[idx % PRESETS.length];
+
+      let camOrigin = preset.origin;
+      let frustumTarget = preset.target;
+      let pTL = preset.pTL;
+      let pTR = preset.pTR;
+      let pBR = preset.pBR;
+      let pBL = preset.pBL;
+
+      if (idx >= 4) {
+        const angle = (idx * (2 * Math.PI)) / cameraList.length;
+        const radius = 26.0;
+        camOrigin = new THREE.Vector3(Math.cos(angle) * radius, 10.5, Math.sin(angle) * radius);
+        frustumTarget = new THREE.Vector3(0, 0, 0);
+        pTL = new THREE.Vector3(Math.cos(angle - 0.3) * (radius - 4), 0.02, Math.sin(angle - 0.3) * (radius - 4));
+        pTR = new THREE.Vector3(Math.cos(angle + 0.3) * (radius - 4), 0.02, Math.sin(angle + 0.3) * (radius - 4));
+        pBR = new THREE.Vector3(Math.cos(angle + 0.6) * 12, 0.02, Math.sin(angle + 0.6) * 12);
+        pBL = new THREE.Vector3(Math.cos(angle - 0.6) * 12, 0.02, Math.sin(angle - 0.6) * 12);
+      }
+
+      // 1. Sleek Surveillance Camera Pole & Head
+      const poleGeo = new THREE.CylinderGeometry(0.2, 0.3, 10.5, 12);
+      const poleMat = new THREE.MeshStandardMaterial({
+        color: isCurrentActive ? theme.poleColor : 0x334155,
+        metalness: 0.8,
+        roughness: 0.2,
+      });
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(camOrigin.x, 5.25, camOrigin.z);
+      cameraRigGroup.current.add(pole);
+
+      const mountArmGeo = new THREE.BoxGeometry(0.3, 0.3, 1.2);
+      const mountArmMat = new THREE.MeshStandardMaterial({ color: isCurrentActive ? theme.poleColor : 0x1e293b });
+      const mountArm = new THREE.Mesh(mountArmGeo, mountArmMat);
+      mountArm.position.set(camOrigin.x, 10.2, camOrigin.z + 0.5);
+      cameraRigGroup.current.add(mountArm);
+
+      const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.6);
+      const camHeadMat = new THREE.MeshStandardMaterial({
+        color: theme.color,
+        metalness: isCurrentActive ? 0.9 : 0.6,
+        roughness: 0.2,
+      });
+      const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
+      camHead.position.copy(camOrigin);
+      camHead.lookAt(frustumTarget);
+      cameraRigGroup.current.add(camHead);
+
+      const lensGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.3, 16);
+      const lensMat = new THREE.MeshBasicMaterial({ color: isCurrentActive ? 0xffffff : theme.color });
+      const lens = new THREE.Mesh(lensGeo, lensMat);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(0, 0, 0.85);
+      camHead.add(lens);
+
+      // 2. Camera View Frustum Cone & Shaded Ground Footprint
+      const fovLoopGeo = new THREE.BufferGeometry().setFromPoints([pTL, pTR, pBR, pBL, pTL]);
+      const fovLoopMat = new THREE.LineBasicMaterial({
+        color: theme.color,
+        transparent: true,
+        opacity: isCurrentActive ? 0.85 : 0.35,
+      });
+      const fovLoop = new THREE.Line(fovLoopGeo, fovLoopMat);
+      cameraRigGroup.current.add(fovLoop);
+
+      // Shaded Coverage Quad
+      const fovQuadGeo = new THREE.BufferGeometry();
+      const vertices = new Float32Array([
+        pTL.x, pTL.y, pTL.z,
+        pTR.x, pTR.y, pTR.z,
+        pBR.x, pBR.y, pBR.z,
+
+        pTL.x, pTL.y, pTL.z,
+        pBR.x, pBR.y, pBR.z,
+        pBL.x, pBL.y, pBL.z,
+      ]);
+      fovQuadGeo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+      fovQuadGeo.computeVertexNormals();
+      const fovQuadMat = new THREE.MeshBasicMaterial({
+        color: theme.color,
+        transparent: true,
+        opacity: isCurrentActive ? 0.12 : 0.035,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const fovQuad = new THREE.Mesh(fovQuadGeo, fovQuadMat);
+      cameraRigGroup.current.add(fovQuad);
+
+      // Optical Sight Frustum Rays from Camera Lens to Ground Border Corners
+      const rayPoints = [
+        camOrigin, pTL,
+        camOrigin, pTR,
+        camOrigin, pBR,
+        camOrigin, pBL,
+      ];
+      const rayGeo = new THREE.BufferGeometry().setFromPoints(rayPoints);
+      const rayMat = new THREE.LineBasicMaterial({
+        color: theme.color,
+        transparent: true,
+        opacity: isCurrentActive ? 0.45 : 0.15,
+      });
+      const frustumRays = new THREE.LineSegments(rayGeo, rayMat);
+      cameraRigGroup.current.add(frustumRays);
+
+      // Tactical Status Pin at top of camera
+      const pinGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.2, 8);
+      const pinMat = new THREE.MeshBasicMaterial({ color: theme.color });
       const pinMesh = new THREE.Mesh(pinGeo, pinMat);
-      pinMesh.position.set(pt.x, 0.5, pt.z);
+      pinMesh.position.set(camOrigin.x, 11.2, camOrigin.z);
       cameraRigGroup.current.add(pinMesh);
 
-      const dotGeo = new THREE.SphereGeometry(0.16, 8, 8);
-      const dotMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+      const dotGeo = new THREE.SphereGeometry(isCurrentActive ? 0.28 : 0.18, 12, 12);
+      const dotMat = new THREE.MeshBasicMaterial({
+        color: isCurrentActive ? 0xffffff : theme.color,
+      });
       const dotMesh = new THREE.Mesh(dotGeo, dotMat);
-      dotMesh.position.set(pt.x, 1.0, pt.z);
+      dotMesh.position.set(camOrigin.x, 11.8, camOrigin.z);
       cameraRigGroup.current.add(dotMesh);
     });
-  }, [isConnected, videoSource, activeCameraId]);
+  }, [cameras, activeCameraId]);
 
   // Render & Update Virtual Fences in 3D Scene
   useEffect(() => {

@@ -73,6 +73,44 @@ def _sanitize_stream_source(src: str) -> str:
     return s
 
 
+def _resolve_local_video_path(src: str) -> Optional[str]:
+    """Find local video file across all possible workspace and relative paths."""
+    if not src:
+        return None
+    s = str(src).strip()
+    if s.isdigit() or s.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+        return None
+
+    clean = os.path.normpath(s)
+    filename = os.path.basename(clean)
+
+    this_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(this_dir, "../../../../"))
+    cwd = os.getcwd()
+
+    candidates = [
+        s,
+        clean,
+        os.path.abspath(s),
+        os.path.abspath(clean),
+        os.path.join(cwd, s),
+        os.path.join(cwd, clean),
+        os.path.join(cwd, "..", s),
+        os.path.join(cwd, "..", clean),
+        os.path.join(repo_root, s),
+        os.path.join(repo_root, clean),
+        os.path.join(repo_root, "data", "videos", filename),
+        os.path.join(cwd, "data", "videos", filename),
+        os.path.join(cwd, "..", "data", "videos", filename),
+    ]
+
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+
+    return None
+
+
 @router.post("/probe", summary="Test RTSP stream or webcam connection")
 async def probe_stream(payload: dict):
     """Actively test if an RTSP URL, HTTP/HTTPS video link, or camera device is reachable with instant response."""
@@ -90,27 +128,18 @@ async def probe_stream(payload: dict):
             "message": f"Webcam (Device {clean_source}) ready for live capture."
         }
 
-    # 2. Local video files
+    # 2. Local video files (robust workspace-aware resolution)
     if not clean_source.startswith(("rtsp://", "rtsps://", "http://", "https://")):
-        norm_path = os.path.normpath(clean_source)
-        possible_paths = [
-            clean_source,
-            os.path.abspath(clean_source),
-            norm_path,
-            os.path.abspath(norm_path),
-            os.path.join(os.getcwd(), clean_source),
-            os.path.join(os.getcwd(), norm_path),
-        ]
-        found_path = next((p for p in possible_paths if os.path.exists(p)), None)
+        found_path = _resolve_local_video_path(clean_source)
         if found_path:
             return {
                 "connected": True,
                 "resolution": "1080p",
-                "message": "Local video file verified."
+                "message": f"Verified local video: {os.path.basename(found_path)}"
             }
         return {
             "connected": False,
-            "error": f"File '{clean_source}' not found on server."
+            "error": f"Video file '{clean_source}' not found. Please verify the filename in data/videos/."
         }
 
     # 3. RTSP / HTTP Stream: Fast non-blocking connection check (<50ms)
@@ -118,7 +147,7 @@ async def probe_stream(payload: dict):
         from urllib.parse import urlparse
         parsed = urlparse(clean_source)
         host = parsed.hostname
-        default_port = 8554 if parsed.scheme.startswith("rtsp") else 80
+        default_port = 554 if parsed.scheme.startswith("rtsp") else 80
         port = parsed.port or default_port
 
         if host:
@@ -135,11 +164,11 @@ async def probe_stream(payload: dict):
                     "message": f"Successfully connected to {parsed.scheme.upper()} stream at {host}:{port}."
                 }
             except (asyncio.TimeoutError, OSError):
-                # Fallback: still attempt direct stream connection if host is configured
+                # Allow stream connection attempt in background thread even if raw TCP probe is firewalled
                 return {
                     "connected": True,
                     "resolution": "1080p",
-                    "message": f"Stream address {host}:{port} accepted. Connecting feed."
+                    "message": f"Stream address {host}:{port} accepted. Connecting feed..."
                 }
     except Exception as e:
         logger.debug("Fast probe notice: %s", e)
@@ -282,6 +311,7 @@ class LowLatencyStreamer:
         self.tracker = SimpleTrackState(iou_threshold=0.12, max_lost_frames=30, min_hits=1)
         self.orchestrator = CoreAIOrchestrator()
         self._last_rendered_track_ids = set()
+        self._thumb_cache: Dict[str, Tuple[str, float]] = {}
         self.frame_index = 0
         self.fps = 30.0
         self.duration = 0.0
@@ -336,44 +366,43 @@ class LowLatencyStreamer:
             else:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" in os.environ:
                     del os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"]
-                norm_path = os.path.normpath(src)
-                possible_paths = [
-                    src,
-                    os.path.abspath(src),
-                    norm_path,
-                    os.path.abspath(norm_path),
-                    os.path.join(os.getcwd(), src),
-                    os.path.join(os.getcwd(), norm_path),
-                ]
-                found_path = next((p for p in possible_paths if os.path.exists(p)), None)
-                target_path = found_path or os.path.abspath(src)
-                cap = cv2.VideoCapture(target_path)
+                resolved_path = _resolve_local_video_path(src) or os.path.abspath(src)
+                cap = cv2.VideoCapture(resolved_path)
                 if not cap or not cap.isOpened():
                     cap = cv2.VideoCapture(src)
                 return cap
         except Exception:
             return None
 
-    def _extract_thumbnail_b64(self, frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> str:
-        """Extract cropped thumbnail of detected person/vehicle as a base64 JPEG data URL."""
+    def _extract_thumbnail_b64(self, frame: np.ndarray, bbox: Tuple[int, int, int, int], track_id: str = "") -> str:
+        """Extract cropped thumbnail of detected person/vehicle with aggressive caching to reduce CPU load."""
+        now = time.time()
+        if track_id and track_id in self._thumb_cache:
+            cached_b64, last_t = self._thumb_cache[track_id]
+            if now - last_t < 1.2 and cached_b64:
+                return cached_b64
+
         try:
             h, w = frame.shape[:2]
             x1, y1, x2, y2 = bbox
-            pad_x = max(12, int((x2 - x1) * 0.15))
-            pad_y = max(12, int((y2 - y1) * 0.15))
+            pad_x = max(8, int((x2 - x1) * 0.15))
+            pad_y = max(8, int((y2 - y1) * 0.15))
             cx1 = max(0, x1 - pad_x)
             cy1 = max(0, y1 - pad_y)
             cx2 = min(w, x2 + pad_x)
             cy2 = min(h, y2 + pad_y)
             crop = frame[cy1:cy2, cx1:cx2]
             if crop is not None and crop.size > 0:
-                thumb = cv2.resize(crop, (120, 120), interpolation=cv2.INTER_AREA)
-                ret, buf = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                thumb = cv2.resize(crop, (80, 80), interpolation=cv2.INTER_AREA)
+                ret, buf = cv2.imencode(".jpg", thumb, [cv2.IMWRITE_JPEG_QUALITY, 65])
                 if ret:
-                    return "data:image/jpeg;base64," + base64.b64encode(buf).decode("utf-8")
+                    b64 = "data:image/jpeg;base64," + base64.b64encode(buf).decode("utf-8")
+                    if track_id:
+                        self._thumb_cache[track_id] = (b64, now)
+                    return b64
         except Exception:
             pass
-        return ""
+        return self._thumb_cache.get(track_id, ("", 0))[0]
 
     def _draw_tactical_overlays(self, frame: np.ndarray, tracks: list) -> Tuple[np.ndarray, List[dict]]:
         """Annotate frame with green (<50) and red (>=50) bounding boxes and extract target snapshots."""
@@ -489,8 +518,8 @@ class LowLatencyStreamer:
                     cv2.LINE_AA,
                 )
 
-                # Extract thumbnail snapshot crop
-                thumb_b64 = self._extract_thumbnail_b64(frame, (x1, y1, x2, y2))
+                # Extract thumbnail snapshot crop with caching
+                thumb_b64 = self._extract_thumbnail_b64(frame, (x1, y1, x2, y2), track_id=trk.track_id)
 
                 # Build target record for side panel & WebSocket
                 target_record = {
@@ -520,7 +549,7 @@ class LowLatencyStreamer:
         return annotated, current_targets
 
     def _ai_worker(self):
-        """Dedicated background AI worker running YOLOv8 ONNX inference without stalling video playback."""
+        """Dedicated background AI worker running YOLO inference efficiently without stalling video playback."""
         while self.running:
             self.ai_event.wait(timeout=0.05)
             self.ai_event.clear()
@@ -535,12 +564,20 @@ class LowLatencyStreamer:
 
             if frame_copy is not None:
                 try:
+                    # Light downscaling if frame is large to accelerate YOLO inference
+                    h_c, w_c = frame_copy.shape[:2]
+                    if w_c > 960:
+                        s_c = 960.0 / w_c
+                        frame_copy = cv2.resize(frame_copy, (960, int(h_c * s_c)), interpolation=cv2.INTER_AREA)
+
                     detections = self.detector.detect(frame_copy)
                     updated = self.tracker.update(detections, camera_id=self.camera_id)
                     with self.lock:
                         self.active_tracks = updated
                 except Exception as e:
                     logger.debug("Background AI detection notice: %s", e)
+                finally:
+                    time.sleep(0.005)
 
     def _grabber_worker(self):
         """Dedicated zero-latency frame grabber that continuously drains OpenCV buffer in real time."""
@@ -590,13 +627,15 @@ class LowLatencyStreamer:
                         self.latest_raw_frame = frame
                     self.new_frame_event.set()
 
-                    # For video files only, pace playback at original FPS with speed multiplier. For live RTSP/webcam, zero delay.
+                    # Pace playback at original FPS with speed multiplier, ensuring CPU yield
                     if not is_live and not self.is_paused:
                         elapsed = time.time() - t0
                         speed = getattr(self, "playback_speed", 1.0)
                         target_delay = file_interval / (speed if speed > 0 else 1.0)
-                        sleep_sec = max(0.001, target_delay - elapsed)
+                        sleep_sec = max(0.002, target_delay - elapsed)
                         time.sleep(sleep_sec)
+                    else:
+                        time.sleep(0.002)
                 else:
                     if not is_live:
                         # Reached end of recorded video file: Loop seamlessly or reset to start
@@ -656,10 +695,10 @@ class LowLatencyStreamer:
                 h, w = frame.shape[:2]
                 if w > 1280:
                     scale = 1280.0 / w
-                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_LINEAR)
+                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-                # Dispatch frame copy to background AI thread if worker is ready
-                if self.pending_ai_frame is None and not self.is_paused:
+                # Dispatch frame copy to background AI thread (every 2nd frame for 15 FPS AI inference)
+                if self.frame_index % 2 == 0 and self.pending_ai_frame is None and not self.is_paused:
                     with self.ai_lock:
                         self.pending_ai_frame = frame.copy()
                     self.ai_event.set()
@@ -667,18 +706,19 @@ class LowLatencyStreamer:
                 # Get currently active tracked objects
                 tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
 
-                # Clean up expired tracks from AI orchestrator memory
+                # Clean up expired tracks from AI orchestrator memory and thumbnail cache
                 current_tids = {t.track_id for t in tracks_to_render}
                 lost_tids = self._last_rendered_track_ids - current_tids
                 for lost_id in lost_tids:
                     self.orchestrator.remove_track(lost_id)
+                    self._thumb_cache.pop(lost_id, None)
                 self._last_rendered_track_ids = current_tids
 
                 # Draw dynamic green/red boxes and extract target snapshots
                 annotated_frame, targets = self._draw_tactical_overlays(frame, tracks_to_render)
 
-                # Fast JPEG encoding (Quality 72 for sharp tactical view with minimal byte size)
-                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 72]
+                # Fast, lightweight JPEG encoding (Quality 70 with zero redundant passes)
+                encode_params = [cv2.IMWRITE_JPEG_QUALITY, 70, cv2.IMWRITE_JPEG_OPTIMIZE, 0]
                 ret_enc, buf = cv2.imencode(".jpg", annotated_frame, encode_params)
                 jpeg_bytes = buf.tobytes() if ret_enc else None
 
@@ -688,7 +728,7 @@ class LowLatencyStreamer:
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
 
-                # Real-time synchronization of targets for 3D Tactical Map & Side Panel
+                # Real-time synchronization of targets for 3D Tactical Map & Side Panel (15 Hz)
                 if self.frame_index % 2 == 0:
                     broadcaster.broadcast_sync("targets.update", {
                         "camera_id": self.camera_id,
@@ -705,19 +745,6 @@ class LowLatencyStreamer:
             except Exception as e:
                 logger.debug("Render worker exception: %s", e)
                 time.sleep(0.01)
-
-            # Real-time synchronization of targets for 3D Tactical Map & Side Panel
-            if self.frame_index % 2 == 0:
-                broadcaster.broadcast_sync("targets.update", {
-                    "camera_id": self.camera_id,
-                    "targets": targets or [],
-                })
-
-            # Broadcast high-threat alerts to WebSocket clients
-            if targets and self.frame_index % 3 == 0:
-                for tgt in targets:
-                    if tgt.get("threat_score", 0) >= 50:
-                        broadcaster.broadcast_sync("event.created", tgt)
 
     def pause(self):
         self.is_paused = True

@@ -251,18 +251,18 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
           {/* Feedback Message */}
           {statusMessage && (
             <div
-              className={`p-2.5 rounded border text-xs flex items-center space-x-2 ${
+              className={`p-2.5 rounded border text-xs flex items-start space-x-2 ${
                 statusMessage.type === 'success'
                   ? 'bg-emerald-950/80 border-emerald-700 text-emerald-300'
                   : 'bg-red-950/80 border-red-700 text-red-300'
               }`}
             >
               {statusMessage.type === 'success' ? (
-                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               ) : (
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
               )}
-              <span>{statusMessage.text}</span>
+              <span className="flex-1 min-w-0 break-words leading-relaxed">{statusMessage.text}</span>
             </div>
           )}
 

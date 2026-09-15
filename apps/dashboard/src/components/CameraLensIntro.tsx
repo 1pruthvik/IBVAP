@@ -19,7 +19,7 @@ import part6OuterRim from '../assets/lens_parts/part6_outer_rim.webp';
 import cctvStaticMaster from '../assets/cctv_lens_intro.jpg';
 
 interface CameraLensIntroProps {
-  onConnect: (source: string, cameraId?: string) => Promise<boolean>;
+  onConnect: (source: string, cameraId?: string) => Promise<{ success: boolean; error?: string } | boolean>;
   onFileUpload: (file: File) => Promise<{ success: boolean; source?: string; error?: string }>;
   initialSource?: string;
   onFinishIntro: () => void;
@@ -139,8 +139,14 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
     setErrorMessage('');
 
     try {
-      const success = await onConnect(cleanUrl);
-      if (success) {
+      const res = await onConnect(cleanUrl);
+      const isSuccess = typeof res === 'boolean' ? res : res.success;
+      const errorMsg =
+        typeof res === 'object' && res.error
+          ? res.error
+          : 'Unable to connect to stream. Please verify the URL or try webcam 0.';
+
+      if (isSuccess) {
         // Step 2: Connection successful displayed while STILL paused inside
         setStage('SUCCESS_TEXT');
 
@@ -163,12 +169,12 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
           }, 850);
         }, 1000);
       } else {
-        // If connection fails, smoothly bloom rims back out to the input form
+        // If connection fails, smoothly bloom rims back out to the input form with specific error message
         setIsCollapsed(false);
         setCenterCoreOpacity(1);
         setCenterCoreScale(1);
         setStage('INPUT_READY');
-        setErrorMessage('Unable to connect to stream. Please verify the URL or try webcam 0.');
+        setErrorMessage(errorMsg);
       }
     } catch (err: any) {
       setIsCollapsed(false);
