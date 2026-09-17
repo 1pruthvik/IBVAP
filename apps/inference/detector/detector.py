@@ -3,6 +3,7 @@
 import logging
 import os
 from pathlib import Path
+import threading
 from typing import List, Optional, Union, Tuple
 import urllib.request
 import cv2
@@ -61,6 +62,7 @@ class ObjectDetector:
         self.model = None
         self.net = None
         self._load_attempted = False
+        self._inference_lock = threading.Lock()
 
         # OpenCV HOG fallback if no deep learning model is available
         self._hog = None
@@ -70,7 +72,9 @@ class ObjectDetector:
         search_dirs = [
             os.getcwd(),
             os.path.join(os.getcwd(), "models"),
+            os.path.join(os.getcwd(), "models", "detection"),
             os.path.join(os.path.dirname(__file__), "..", "..", "..", "models"),
+            os.path.join(os.path.dirname(__file__), "..", "..", "..", "models", "detection"),
             os.path.join(os.path.dirname(__file__), "..", "..", ".."),
         ]
         for name in candidate_names:
@@ -109,8 +113,8 @@ class ObjectDetector:
         pt_candidates = [
             self.model_path if str(self.model_path).endswith(".pt") else "",
             "yolo11n.pt",
-            "yolo11s.pt",
             "yolov8n.pt",
+            "yolo11s.pt",
             "yolov8s.pt",
         ]
         pt_candidates = [c for c in pt_candidates if c]
@@ -160,14 +164,28 @@ class ObjectDetector:
             return "DEGRADED"
         return "UNAVAILABLE"
 
+    def _letterbox(self, img: np.ndarray, target_size: int = 640) -> Tuple[np.ndarray, float, int, int]:
+        """Resize image to target_size x target_size preserving aspect ratio with centered padding."""
+        h, w = img.shape[:2]
+        scale = float(target_size) / max(h, w)
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        canvas = np.full((target_size, target_size, 3), 114, dtype=np.uint8)
+        dx = (target_size - nw) // 2
+        dy = (target_size - nh) // 2
+        canvas[dy:dy + nh, dx:dx + nw] = resized
+        return canvas, scale, dx, dy
+
     def _detect_onnx(self, frame: np.ndarray) -> List[DetectionResult]:
-        """Perform accurate deep learning inference via OpenCV DNN ONNX."""
+        """Perform accurate deep learning inference via OpenCV DNN ONNX with aspect-ratio letterboxing."""
         if self.net is None:
             return []
 
         h, w = frame.shape[:2]
+        canvas, scale, dx, dy = self._letterbox(frame, 640)
+
         # YOLOv8 input is 640x640 normalized RGB
-        blob = cv2.dnn.blobFromImage(frame, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
+        blob = cv2.dnn.blobFromImage(canvas, 1.0 / 255.0, (640, 640), swapRB=True, crop=False)
         self.net.setInput(blob)
         out = self.net.forward()  # Shape: (1, 84, 8400)
 
@@ -180,33 +198,53 @@ class ObjectDetector:
         confs_list: List[float] = []
         classes_list: List[str] = []
 
-        x_factor = w / 640.0
-        y_factor = h / 640.0
-
         for row in out:
             classes_scores = row[4:]
             max_idx = int(np.argmax(classes_scores))
             max_score = float(classes_scores[max_idx])
 
-            if max_score >= self.conf_threshold:
-                if max_idx < len(COCO_CLASSES):
-                    cls_name = COCO_CLASSES[max_idx]
-                    if cls_name in self.TARGET_CLASSES:
+            if max_idx < len(COCO_CLASSES):
+                cls_name = COCO_CLASSES[max_idx]
+                if cls_name in self.TARGET_CLASSES:
+                    # Capture candidates down to 0.18 for 2-stage ByteTrack tracking
+                    min_conf = 0.18
+                    if max_score >= min_conf:
                         cx, cy, bw, bh = row[0], row[1], row[2], row[3]
-                        x1 = int((cx - bw / 2.0) * x_factor)
-                        y1 = int((cy - bh / 2.0) * y_factor)
-                        bw_scaled = int(bw * x_factor)
-                        bh_scaled = int(bh * y_factor)
+                        # Map from letterboxed canvas coordinates back to original frame coordinates
+                        orig_cx = (cx - dx) / scale
+                        orig_cy = (cy - dy) / scale
+                        orig_w = bw / scale
+                        orig_h = bh / scale
 
-                        # Filter out small noise while capturing distant/crowd people in surveillance
-                        if bw_scaled >= 12 and bh_scaled >= 22 and (bw_scaled * bh_scaled) >= 280:
-                            boxes_list.append([x1, y1, bw_scaled, bh_scaled])
-                            confs_list.append(max_score)
-                            classes_list.append(cls_name)
+                        x1 = int(orig_cx - orig_w / 2.0)
+                        y1 = int(orig_cy - orig_h / 2.0)
+                        bw_scaled = int(orig_w)
+                        bh_scaled = int(orig_h)
+
+                        # Filter out out-of-bounds coordinates
+                        x1 = max(0, min(w - 1, x1))
+                        y1 = max(0, min(h - 1, y1))
+                        bw_scaled = max(1, min(w - x1, bw_scaled))
+                        bh_scaled = max(1, min(h - y1, bh_scaled))
+
+                        # Sanity checks:
+                        # 1. Eliminate small false vehicle boxes floating in the upper sky (top 15% of frame)
+                        if y1 < int(h * 0.12) and (y1 + bh_scaled) < int(h * 0.32) and cls_name in {"car", "truck", "bus", "vehicle"}:
+                            continue
+                        # 2. Person bounding box aspect ratio: persons are vertical (height >= width * 0.8)
+                        if cls_name == "person" and bw_scaled > bh_scaled * 1.5:
+                            continue
+                        # 3. Minimum sensible bounding box dimensions
+                        if bw_scaled < 14 or bh_scaled < 14 or (bw_scaled * bh_scaled) < 250:
+                            continue
+
+                        boxes_list.append([x1, y1, bw_scaled, bh_scaled])
+                        confs_list.append(max_score)
+                        classes_list.append(cls_name)
 
         detections: List[DetectionResult] = []
         if boxes_list:
-            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=self.conf_threshold, nms_threshold=0.45)
+            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=0.18, nms_threshold=0.45)
             if len(indices) > 0:
                 for idx in indices.flatten():
                     bx, by, bw, bh = boxes_list[idx]
@@ -317,54 +355,57 @@ class ObjectDetector:
     def detect(self, frame: np.ndarray) -> List[DetectionResult]:
         """Detect genuine persons and vehicles in a surveillance frame with zero false duplicates."""
         if not self._load_attempted:
-            self.load_model()
+            with self._inference_lock:
+                if not self._load_attempted:
+                    self.load_model()
 
         if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
             return []
 
-        raw_detections: List[DetectionResult] = []
+        with self._inference_lock:
+            raw_detections: List[DetectionResult] = []
 
-        # 1. Ultralytics PyTorch YOLO (if available)
-        if self.model is not None:
-            try:
-                results = self.model(
-                    frame,
-                    conf=self.conf_threshold,
-                    imgsz=640,
-                    device=self.device,
-                    verbose=False,
-                )
+            # 1. Ultralytics PyTorch YOLO (if available)
+            if self.model is not None:
+                try:
+                    results = self.model(
+                        frame,
+                        conf=self.conf_threshold,
+                        imgsz=640,
+                        device=self.device,
+                        verbose=False,
+                    )
 
-                for result in results:
-                    boxes = result.boxes
-                    if boxes is None:
-                        continue
-
-                    for box in boxes:
-                        cls_id = int(box.cls[0])
-                        cls_name = self.model.names[cls_id].lower()
-                        if cls_name not in self.TARGET_CLASSES:
+                    for result in results:
+                        boxes = result.boxes
+                        if boxes is None:
                             continue
 
-                        x1, y1, x2, y2 = map(int, box.xyxy[0])
-                        confidence = float(box.conf[0])
+                        for box in boxes:
+                            cls_id = int(box.cls[0])
+                            cls_name = self.model.names[cls_id].lower()
+                            if cls_name not in self.TARGET_CLASSES:
+                                continue
 
-                        raw_detections.append(
-                            DetectionResult(
-                                class_name=cls_name,
-                                confidence=round(confidence, 4),
-                                bbox=(x1, y1, x2, y2),
+                            x1, y1, x2, y2 = map(int, box.xyxy[0])
+                            confidence = float(box.conf[0])
+
+                            raw_detections.append(
+                                DetectionResult(
+                                    class_name=cls_name,
+                                    confidence=round(confidence, 4),
+                                    bbox=(x1, y1, x2, y2),
+                                )
                             )
-                        )
+                    return self._suppress_nested_boxes(raw_detections)
+                except Exception as e:
+                    logger.debug("YOLO PyTorch inference failed: %s", e)
+
+            # 2. OpenCV DNN ONNX YOLO (Accurate Deep Learning)
+            if self.net is not None:
+                raw_detections = self._detect_onnx(frame)
                 return self._suppress_nested_boxes(raw_detections)
-            except Exception as e:
-                logger.debug("YOLO PyTorch inference failed: %s", e)
 
-        # 2. OpenCV DNN ONNX YOLO (Accurate Deep Learning)
-        if self.net is not None:
-            raw_detections = self._detect_onnx(frame)
-            return self._suppress_nested_boxes(raw_detections)
-
-        # 3. Fallback to HOG Person Detector
-        raw_detections = self._detect_hog(frame)
-        return self._suppress_nested_boxes(raw_detections)
+            # 3. Fallback to HOG Person Detector
+            raw_detections = self._detect_hog(frame)
+            return self._suppress_nested_boxes(raw_detections)

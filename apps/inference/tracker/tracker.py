@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import math
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
+import cv2
 import numpy as np
 
 try:
@@ -204,14 +205,14 @@ ByteTracker = ByteTrackTracker
 
 
 class SimpleTrackState:
-    """Maintains active track states, persistent IDs across moving frames, and immediate expiry on exit."""
+    """Maintains active track states with 2-stage ByteTrack recovery and Lucas-Kanade pixel tracking."""
 
-    def __init__(self, iou_threshold: float = 0.12, max_lost_frames: int = 25, min_hits: int = 1):
+    def __init__(self, iou_threshold: float = 0.18, max_lost_frames: int = 3, min_hits: int = 1):
         self.iou_threshold = iou_threshold
         self.max_lost_frames = max_lost_frames
         self.min_hits = min_hits
         self._next_id = 100
-        # track_id -> dict(bbox, class_name, confidence, lost_frames, last_timestamp, hit_count, vx, vy)
+        # track_id -> dict(bbox, class_name, confidence, lost_frames, last_timestamp, hit_count)
         self.active_tracks: Dict[str, dict] = {}
 
     def update(
@@ -220,150 +221,130 @@ class SimpleTrackState:
         camera_id: str = "CAM-01",
         timestamp_str: Optional[str] = None,
     ) -> List[TrackObject]:
-        """Match detections to existing tracks using velocity prediction or spawn new track IDs."""
+        """2-Stage ByteTrack Association: Matches high-conf first, then recovers low-light/blurred tracks with low-conf detections."""
         if timestamp_str is None:
             timestamp_str = datetime.now(timezone.utc).isoformat()
-        matched_det_indices = set()
-        matched_track_ids = set()
 
         updated_tracks: List[TrackObject] = []
         vehicle_set = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
 
-        # 1. Match existing tracks using predicted position (velocity + IoU + centroid distance)
-        # Prioritize older established tracks first (sorted by hit_count descending)
-        sorted_track_ids = sorted(
-            self.active_tracks.keys(),
-            key=lambda tid: self.active_tracks[tid].get("hit_count", 1),
-            reverse=True,
-        )
+        # Partition detections into High-Confidence (spawn & match) and Low-Confidence (recovery only)
+        high_dets: List[Tuple[int, DetectionResult]] = []
+        low_dets: List[Tuple[int, DetectionResult]] = []
+        for i, d in enumerate(detections):
+            if d.confidence >= 0.32:
+                high_dets.append((i, d))
+            elif d.confidence >= 0.15:
+                low_dets.append((i, d))
 
-        for track_id in sorted_track_ids:
-            tdata = self.active_tracks.get(track_id)
-            if not tdata:
-                continue
+        matched_track_ids = set()
+        matched_det_indices = set()
 
-            best_score = 0.0
-            best_idx = -1
+        # ----------------------------------------------------
+        # STAGE 1: Associate Active Tracks with High-Confidence Detections
+        # ----------------------------------------------------
+        for track_id, tdata in list(self.active_tracks.items()):
             t_bbox = tdata["bbox"]
-            vx = tdata.get("vx", 0.0)
-            vy = tdata.get("vy", 0.0)
+            best_iou = 0.0
+            best_didx = -1
+            best_det = None
 
-            # Velocity-predicted bounding box
-            pred_bbox = (
-                int(t_bbox[0] + vx),
-                int(t_bbox[1] + vy),
-                int(t_bbox[2] + vx),
-                int(t_bbox[3] + vy),
-            )
-            tw = max(1, t_bbox[2] - t_bbox[0])
-            th = max(1, t_bbox[3] - t_bbox[1])
-            diag = math.hypot(tw, th)
-            max_search_dist = max(diag * 3.5, 160.0)
-
-            for i, det in enumerate(detections):
-                if i in matched_det_indices:
+            for orig_idx, det in high_dets:
+                if orig_idx in matched_det_indices:
                     continue
-                # Match identical or compatible vehicle/person classes
                 is_c_veh = det.class_name in vehicle_set
                 is_t_veh = tdata["class_name"] in vehicle_set
                 if det.class_name != tdata["class_name"] and not (is_c_veh and is_t_veh):
                     continue
 
-                iou_curr = self._calculate_iou(t_bbox, det.bbox)
-                iou_pred = self._calculate_iou(pred_bbox, det.bbox)
-                max_iou = max(iou_curr, iou_pred)
+                iou = self._calculate_iou(t_bbox, det.bbox)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_didx = orig_idx
+                    best_det = det
 
-                dist_curr = self._center_distance(t_bbox, det.bbox)
-                dist_pred = self._center_distance(pred_bbox, det.bbox)
-                min_dist = min(dist_curr, dist_pred)
-
-                if max_iou >= self.iou_threshold:
-                    score = 2.0 + max_iou
-                elif min_dist <= max_search_dist:
-                    norm_dist = min_dist / max_search_dist
-                    score = max(0.20, 1.8 - norm_dist)
-                else:
-                    score = 0.0
-
-                if score > best_score:
-                    best_score = score
-                    best_idx = i
-
-            if best_score > 0.0 and best_idx != -1:
-                matched_det_indices.add(best_idx)
+            if best_iou >= self.iou_threshold and best_det is not None:
                 matched_track_ids.add(track_id)
-                det = detections[best_idx]
-
-                # Calculate velocity with exponential smoothing
-                curr_cx = (det.bbox[0] + det.bbox[2]) / 2.0
-                curr_cy = (det.bbox[1] + det.bbox[3]) / 2.0
-                prev_cx = (t_bbox[0] + t_bbox[2]) / 2.0
-                prev_cy = (t_bbox[1] + t_bbox[3]) / 2.0
-                new_vx = 0.5 * (curr_cx - prev_cx) + 0.5 * vx
-                new_vy = 0.5 * (curr_cy - prev_cy) + 0.5 * vy
-
-                # Smooth bounding box update to prevent jitter while following moving vehicle
-                smooth_bbox = (
-                    int(0.80 * det.bbox[0] + 0.20 * t_bbox[0]),
-                    int(0.80 * det.bbox[1] + 0.20 * t_bbox[1]),
-                    int(0.80 * det.bbox[2] + 0.20 * t_bbox[2]),
-                    int(0.80 * det.bbox[3] + 0.20 * t_bbox[3]),
-                )
-
-                tdata["bbox"] = smooth_bbox
-                tdata["confidence"] = det.confidence
+                matched_det_indices.add(best_didx)
+                
+                # Blend detection dimensions with current forward optical-flow tracked position to prevent latency snapping
+                new_bbox = self._blend_det_with_flow(tdata.get("bbox"), best_det.bbox, tdata.get("hit_count", 1))
+                tdata["bbox"] = new_bbox
+                tdata["confidence"] = best_det.confidence
                 tdata["lost_frames"] = 0
                 tdata["hit_count"] = tdata.get("hit_count", 1) + 1
                 tdata["last_timestamp"] = timestamp_str
-                tdata["vx"] = new_vx
-                tdata["vy"] = new_vy
 
                 if tdata["hit_count"] >= self.min_hits:
                     updated_tracks.append(
                         TrackObject(
                             track_id=track_id,
                             object_type=tdata["class_name"],
-                            bbox=smooth_bbox,
-                            confidence=det.confidence,
+                            bbox=new_bbox,
+                            confidence=best_det.confidence,
+                            camera_id=camera_id,
+                            timestamp=timestamp_str,
+                        )
+                    )
+
+        # ----------------------------------------------------
+        # STAGE 2: Associate Remaining Unmatched Tracks with Low-Confidence Detections (Shadow/Glare Recovery)
+        # ----------------------------------------------------
+        for track_id, tdata in list(self.active_tracks.items()):
+            if track_id in matched_track_ids:
+                continue
+            t_bbox = tdata["bbox"]
+            best_iou = 0.0
+            best_didx = -1
+            best_det = None
+
+            for orig_idx, det in low_dets:
+                if orig_idx in matched_det_indices:
+                    continue
+                is_c_veh = det.class_name in vehicle_set
+                is_t_veh = tdata["class_name"] in vehicle_set
+                if det.class_name != tdata["class_name"] and not (is_c_veh and is_t_veh):
+                    continue
+
+                iou = self._calculate_iou(t_bbox, det.bbox)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_didx = orig_idx
+                    best_det = det
+
+            if best_iou >= self.iou_threshold and best_det is not None:
+                matched_track_ids.add(track_id)
+                matched_det_indices.add(best_didx)
+                new_bbox = self._blend_det_with_flow(tdata.get("bbox"), best_det.bbox, tdata.get("hit_count", 1))
+                tdata["bbox"] = new_bbox
+                tdata["confidence"] = best_det.confidence
+                tdata["lost_frames"] = 0
+                tdata["hit_count"] = tdata.get("hit_count", 1) + 1
+                tdata["last_timestamp"] = timestamp_str
+
+                if tdata["hit_count"] >= self.min_hits:
+                    updated_tracks.append(
+                        TrackObject(
+                            track_id=track_id,
+                            object_type=tdata["class_name"],
+                            bbox=new_bbox,
+                            confidence=best_det.confidence,
                             camera_id=camera_id,
                             timestamp=timestamp_str,
                         )
                     )
             else:
                 tdata["lost_frames"] += 1
-                if tdata["lost_frames"] <= self.max_lost_frames:
-                    # Coast forward using estimated velocity so bbox smoothly tracks object
-                    coasted_bbox = (
-                        int(t_bbox[0] + vx),
-                        int(t_bbox[1] + vy),
-                        int(t_bbox[2] + vx),
-                        int(t_bbox[3] + vy),
-                    )
-                    tdata["bbox"] = coasted_bbox
-                    if tdata.get("hit_count", 1) >= self.min_hits and tdata["lost_frames"] <= 8:
-                        updated_tracks.append(
-                            TrackObject(
-                                track_id=track_id,
-                                object_type=tdata["class_name"],
-                                bbox=coasted_bbox,
-                                confidence=max(0.3, tdata.get("confidence", 0.8) * 0.95),
-                                camera_id=camera_id,
-                                timestamp=timestamp_str,
-                            )
-                        )
-                else:
+                if tdata["lost_frames"] > self.max_lost_frames:
                     self.active_tracks.pop(track_id, None)
 
-        # 2. Spawn new tracks only for genuinely new detections not near any active track
-        for i, det in enumerate(detections):
-            if i not in matched_det_indices:
-                # Check proximity against existing active tracks to prevent spawning duplicate boxes
-                is_duplicate = False
-                for t_id, t_info in self.active_tracks.items():
-                    if self._calculate_iou(det.bbox, t_info["bbox"]) > 0.20:
-                        is_duplicate = True
-                        break
-                if is_duplicate:
+        # ----------------------------------------------------
+        # STAGE 3: Spawn New Tracks Only from Unmatched High-Confidence Detections (>= 0.35)
+        # ----------------------------------------------------
+        for orig_idx, det in high_dets:
+            if orig_idx not in matched_det_indices and det.confidence >= 0.35:
+                # Proximity check against existing tracks
+                if any(self._calculate_iou(det.bbox, t["bbox"]) > 0.20 for t in self.active_tracks.values()):
                     continue
 
                 prefix = "P" if det.class_name == "person" else "V"
@@ -376,8 +357,6 @@ class SimpleTrackState:
                     "lost_frames": 0,
                     "hit_count": 1,
                     "last_timestamp": timestamp_str,
-                    "vx": 0.0,
-                    "vy": 0.0,
                 }
                 if self.min_hits <= 1:
                     updated_tracks.append(
@@ -392,6 +371,116 @@ class SimpleTrackState:
                     )
 
         return self._suppress_overlapping_tracks(updated_tracks)
+
+    def _blend_det_with_flow(
+        self,
+        curr_bbox: Optional[Tuple[int, int, int, int]],
+        det_bbox: Tuple[int, int, int, int],
+        hit_count: int,
+    ) -> Tuple[int, int, int, int]:
+        """Anchor directly to detection for stationary objects, or smoothly guide moving objects."""
+        if curr_bbox is None or hit_count <= 1:
+            return det_bbox
+        c_x1, c_y1, c_x2, c_y2 = curr_bbox
+        d_x1, d_y1, d_x2, d_y2 = det_bbox
+        dw = max(10, d_x2 - d_x1)
+        dh = max(10, d_y2 - d_y1)
+        c_cx = (c_x1 + c_x2) / 2.0
+        c_cy = (c_y1 + c_y2) / 2.0
+        d_cx = (d_x1 + d_x2) / 2.0
+        d_cy = (d_y1 + d_y2) / 2.0
+
+        dist = math.hypot(c_cx - d_cx, c_cy - d_cy)
+
+        # If displacement from detection is small (stationary / slow), snap 100% to detection to kill drift
+        if dist <= 2.5:
+            return det_bbox
+
+        # For fast moving objects, smoothly interpolate center towards fresh detection while preserving motion
+        if dist < max(dw, dh) * 1.5:
+            blend_cx = d_cx + 0.5 * (c_cx - d_cx)
+            blend_cy = d_cy + 0.5 * (c_cy - d_cy)
+            nx1 = int(blend_cx - dw / 2.0)
+            ny1 = int(blend_cy - dh / 2.0)
+            return (nx1, ny1, nx1 + dw, ny1 + dh)
+
+        return det_bbox
+
+    def track_optical_flow(self, prev_gray: np.ndarray, curr_gray: np.ndarray) -> None:
+        """Track physical pixels frame-to-frame with strict static deadzone and bidirectional LK check to prevent drift."""
+        if prev_gray is None or curr_gray is None or len(self.active_tracks) == 0:
+            return
+
+        try:
+            h_f, w_f = curr_gray.shape[:2]
+            for track_id, tdata in list(self.active_tracks.items()):
+                x1, y1, x2, y2 = tdata["bbox"]
+                bw = x2 - x1
+                bh = y2 - y1
+                if bw < 10 or bh < 10:
+                    continue
+
+                # Crop bounding box region in previous grayscale frame
+                crop_x1 = max(0, x1)
+                crop_y1 = max(0, y1)
+                crop_x2 = min(w_f, x2)
+                crop_y2 = min(h_f, y2)
+                crop_prev = prev_gray[crop_y1:crop_y2, crop_x1:crop_x2]
+                if crop_prev.size == 0:
+                    continue
+
+                # 1. Extract good features in target
+                pts = cv2.goodFeaturesToTrack(crop_prev, maxCorners=20, qualityLevel=0.03, minDistance=4)
+                if pts is not None and len(pts) >= 3:
+                    pts[:, 0, 0] += crop_x1
+                    pts[:, 0, 1] += crop_y1
+                else:
+                    # Uniform 3x3 sample grid inside the target
+                    xs = np.linspace(x1 + bw * 0.3, x1 + bw * 0.7, 3)
+                    ys = np.linspace(y1 + bh * 0.3, y1 + bh * 0.7, 3)
+                    grid_x, grid_y = np.meshgrid(xs, ys)
+                    pts = np.stack([grid_x.flatten(), grid_y.flatten()], axis=1).astype(np.float32).reshape(-1, 1, 2)
+
+                # Forward Lucas-Kanade optical flow
+                pts2, status, _ = cv2.calcOpticalFlowPyrLK(
+                    prev_gray, curr_gray, pts, None, winSize=(15, 15), maxLevel=2
+                )
+                if status is None:
+                    continue
+
+                # Backward verification to reject noise
+                pts_back, status_b, _ = cv2.calcOpticalFlowPyrLK(
+                    curr_gray, prev_gray, pts2, None, winSize=(15, 15), maxLevel=2
+                )
+                if status_b is None:
+                    continue
+
+                fb_err = np.abs(pts - pts_back).max(axis=2).flatten()
+                valid_mask = (status.flatten() == 1) & (status_b.flatten() == 1) & (fb_err < 1.5)
+
+                valid1 = pts[valid_mask]
+                valid2 = pts2[valid_mask]
+
+                if len(valid1) >= 3:
+                    displacements_x = valid2[:, 0, 0] - valid1[:, 0, 0]
+                    displacements_y = valid2[:, 0, 1] - valid1[:, 0, 1]
+                    dx = float(np.median(displacements_x))
+                    dy = float(np.median(displacements_y))
+                    mag = math.hypot(dx, dy)
+
+                    # STRICT STATIC DEADZONE: Ignore noise and micro-movements on stationary objects
+                    if mag < 1.2:
+                        continue
+
+                    # Reject wild velocity spikes (e.g. camera cut)
+                    if mag < 50.0:
+                        nx1 = int(max(0, min(w_f - 1, x1 + dx)))
+                        ny1 = int(max(0, min(h_f - 1, y1 + dy)))
+                        nx2 = int(max(nx1 + 8, min(w_f, x2 + dx)))
+                        ny2 = int(max(ny1 + 8, min(h_f, y2 + dy)))
+                        tdata["bbox"] = (nx1, ny1, nx2, ny2)
+        except Exception:
+            pass
 
     def _suppress_overlapping_tracks(self, tracks: List[TrackObject]) -> List[TrackObject]:
         """Eliminate duplicate boxes tracking the same physical target."""
@@ -431,13 +520,6 @@ class SimpleTrackState:
 
         return kept
 
-    def _center_distance(self, bbox1: Tuple[int, int, int, int], bbox2: Tuple[int, int, int, int]) -> float:
-        c1_x = (bbox1[0] + bbox1[2]) / 2.0
-        c1_y = (bbox1[1] + bbox1[3]) / 2.0
-        c2_x = (bbox2[0] + bbox2[2]) / 2.0
-        c2_y = (bbox2[1] + bbox2[3]) / 2.0
-        return math.hypot(c2_x - c1_x, c2_y - c1_y)
-
     def _calculate_iou(
         self, bbox1: Tuple[int, int, int, int], bbox2: Tuple[int, int, int, int]
     ) -> float:
@@ -454,12 +536,12 @@ class SimpleTrackState:
         return intersection / union if union > 0 else 0.0
 
     def get_active_tracks(self, camera_id: str = "CAM-01") -> List[TrackObject]:
-        """Return currently visible track objects (immediately purged when out of frame)."""
+        """Return currently visible track objects strictly anchored to detected positions."""
         tracks = []
         now_str = datetime.now(timezone.utc).isoformat()
         for track_id, tdata in list(self.active_tracks.items()):
-            # Only render tracks actively confirmed and within allowable lost frame threshold
-            if tdata.get("lost_frames", 0) <= 8 and tdata.get("hit_count", 1) >= self.min_hits:
+            # Only render tracks actively confirmed and within allowable lost threshold
+            if tdata.get("lost_frames", 0) <= 2 and tdata.get("hit_count", 1) >= self.min_hits:
                 tracks.append(
                     TrackObject(
                         track_id=track_id,

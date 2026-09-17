@@ -14,10 +14,10 @@ weights:
 
   # 2. Spatial & Boundary Incursion Signals
   spatial:
-    restricted_zone: 25
-    buffer_zone: 15
+    restricted_zone: 35
+    buffer_zone: 20
     near_virtual_fence: 20
-    virtual_fence_crossing: 40
+    virtual_fence_crossing: 45
     time_to_fence_critical: 25   # TTF <= 15 seconds
     time_to_fence_warning: 15    # TTF <= 30 seconds
 
@@ -25,9 +25,11 @@ weights:
   kinematic:
     toward_fence: 20
     away_from_fence: -10         # Negative weight (moving away decreases threat)
-    loitering: 15
-    sudden_acceleration: 15      # Running / high velocity
-    stealth_crawling: 20         # Low aspect ratio target crawling in grass
+    loitering: 20
+    sudden_acceleration: 25      # Abrupt burst or sprint
+    running: 20                  # High velocity running
+    erratic_movement: 15         # Erratic path trajectory
+    stealth_crawling: 25         # Low aspect ratio target crawling in grass
     group_cluster: 15            # Multiple targets moving in coordinated pack
     stationary_vehicle_drop: 20  # Vehicle stops and drops off pedestrian
 
@@ -75,14 +77,14 @@ dampeners:
 
 # Severity Classification Thresholds (0-100)
 thresholds:
-  low: 0        # 0 - 39: Normal monitoring, no audible alert
+  low: 0        # 0 - 39: Normal monitoring, green badge, no audible alarm
   medium: 40    # 40 - 69: Tactical attention, highlight on UI
   high: 70      # 70 - 84: Warning alert, priority live stream
-  critical: 85  # 85 - 100: Emergency breach alert, lock 15s evidence clip
+  critical: 85  # 85 - 100: Emergency breach alert, red badge, lock evidence clip
 
 # Temporal Parameters
 parameters:
-  loitering_dwell_seconds: 20
+  loitering_dwell_seconds: 12
   loitering_radius_pixels: 50
   ttf_critical_seconds: 15
   ttf_warning_seconds: 30

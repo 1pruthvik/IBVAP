@@ -55,7 +55,6 @@ import {
   setCameraSpeed,
 } from './services/api';
 import { wsClient } from './services/websocket';
-import { TacticalMap3D } from './components/Border3D/TacticalMap3D';
 import { CameraLensIntro } from './components/CameraLensIntro';
 import cctvLensStaticBg from './assets/cctv_lens_intro.jpg';
 
@@ -109,16 +108,18 @@ export interface DetectedTarget {
 }
 
 export const App: React.FC = () => {
-  // Intro screen state
-  const [showIntro, setShowIntro] = useState<boolean>(true);
+  // Intro screen state: persistent dismissal so refresh does not block user
+  const [showIntro, setShowIntro] = useState<boolean>(() => {
+    return localStorage.getItem('ibvap_intro_dismissed') !== 'true';
+  });
 
-  // Camera list state (persisted in localStorage)
+  // Camera list state (persisted in localStorage, guaranteeing all 4 default cameras)
   const [cameras, setCameras] = useState<CameraItem[]>(() => {
     try {
       const saved = localStorage.getItem('ibvap_cameras_list');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
       }
     } catch (e) {}
     return DEFAULT_CAMERAS;
@@ -156,29 +157,31 @@ export const App: React.FC = () => {
   const [cameraPageIndex, setCameraPageIndex] = useState<number>(0);
   const [isViewMenuOpen, setIsViewMenuOpen] = useState<boolean>(false);
 
-  const [isConnected, setIsConnected] = useState<boolean>(false);
+  // Live Connection states: default to connected=true so surveillance feeds play instantly
+  const [isConnected, setIsConnected] = useState<boolean>(true);
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'probing' | 'connected' | 'failed'>('idle');
+  const [isModalUploading, setIsModalUploading] = useState<boolean>(false);
+  const addCamFileInputRef = useRef<HTMLInputElement>(null);
+  const editCamFileInputRef = useRef<HTMLInputElement>(null);
+  const [connectionStatus, setConnectionStatus] = useState<'idle' | 'probing' | 'connected' | 'failed'>('connected');
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [streamResolution, setStreamResolution] = useState<string>('');
   const [streamKey, setStreamKey] = useState<number>(Date.now());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
-  // Generate view options: 1, even numbers till max, and max if max is odd
+  // Generate view options: 1, 2, 3, 4, ... up to total cameras
   const viewOptions = React.useMemo(() => {
     const total = Math.max(1, cameras.length);
     const opts = new Set<number>([1]);
-    for (let i = 2; i <= total; i += 2) {
+    for (let i = 2; i <= Math.min(8, total); i++) {
       opts.add(i);
-    }
-    if (total % 2 !== 0 && total > 1) {
-      opts.add(total);
     }
     return Array.from(opts).sort((a, b) => a - b);
   }, [cameras.length]);
+
 
   const effectiveGrid = viewOptions.includes(gridCount)
     ? gridCount
@@ -191,36 +194,54 @@ export const App: React.FC = () => {
     setCameraId(cam.id);
     setCameraName(cam.name);
     setRtspUrl(cam.url);
+    setIsPaused(false);
+    setPausedCameras((prev) => ({ ...prev, [cam.id]: false }));
     localStorage.setItem('ibvap_video_link', cam.url);
     setIsCameraMenuOpen(false);
-    if (isConnected) {
-      probeAndConnect(cam.url, cam.id, cam.name);
+    setStreamKey(Date.now());
+    setIsConnected(true);
+    probeAndConnect(cam.url, cam.id, cam.name);
+  };
+
+  const handleOpenAddCamera = () => {
+    let nextNum = cameras.length + 1;
+    let candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
+    while (cameras.some((c) => c.id.toUpperCase() === candidateId.toUpperCase())) {
+      nextNum += 1;
+      candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
     }
+    setNewCamId(candidateId);
+    setNewCamName(`Sector ${nextNum} - Perimeter`);
+    setNewCamUrl('');
+    setAddCamError('');
+    setIsCameraMenuOpen(false);
+    setIsAddCameraModalOpen(true);
   };
 
   const handleAddCamera = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = newCamId.trim().toUpperCase();
+    let id = newCamId.trim().toUpperCase();
+    if (!id) {
+      let nextNum = cameras.length + 1;
+      let candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
+      while (cameras.some((c) => c.id.toUpperCase() === candidateId.toUpperCase())) {
+        nextNum += 1;
+        candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
+      }
+      id = candidateId;
+    }
     const name = newCamName.trim() || id;
     const url = newCamUrl.trim();
 
-    if (!id || !url) {
-      setAddCamError('Camera ID and Stream URL are required.');
+    if (!url) {
+      setAddCamError('Stream URL or Video file is required.');
       return;
     }
 
-    // Uniqueness validation on both Name/ID and URL
-    const isNameTaken = cameras.some(
-      (c) => c.id.toLowerCase() === id.toLowerCase() || c.name.toLowerCase() === name.toLowerCase()
-    );
-    if (isNameTaken) {
-      setAddCamError(`Camera ID '${id}' or Name '${name}' is already in use. Names must be unique.`);
-      return;
-    }
-
-    const isUrlTaken = cameras.some((c) => c.url.toLowerCase() === url.toLowerCase());
-    if (isUrlTaken) {
-      setAddCamError('This Stream URL is already assigned to another camera. URLs must be unique.');
+    // Validate ID uniqueness
+    const isIdTaken = cameras.some((c) => c.id.toLowerCase() === id.toLowerCase());
+    if (isIdTaken) {
+      setAddCamError(`Camera ID '${id}' is already in use. Please enter a unique ID.`);
       return;
     }
 
@@ -229,11 +250,16 @@ export const App: React.FC = () => {
     setCameras(updated);
     localStorage.setItem('ibvap_cameras_list', JSON.stringify(updated));
 
-    // Automatically select the new camera
+    // Automatically select the new camera, connect stream, and persist to backend
     setCameraId(newCam.id);
     setCameraName(newCam.name);
     setRtspUrl(newCam.url);
+    setIsPaused(false);
+    setStreamKey(Date.now());
+    setIsConnected(true);
     localStorage.setItem('ibvap_video_link', newCam.url);
+    probeAndConnect(newCam.url, newCam.id, newCam.name);
+    saveCamera({ camera_id: newCam.id, name: newCam.name, source: newCam.url, status: 'online' }).catch(console.error);
 
     // Reset and close modal
     setNewCamId('');
@@ -242,6 +268,54 @@ export const App: React.FC = () => {
     setAddCamError('');
     setIsAddCameraModalOpen(false);
     setIsCameraMenuOpen(false);
+  };
+
+  const handleModalUpload = async (e: React.ChangeEvent<HTMLInputElement>, isEdit: boolean) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsModalUploading(true);
+    if (isEdit) setEditCamError('');
+    else setAddCamError('');
+
+    try {
+      const res = await uploadVideoFile(file);
+      if (res.success && res.source) {
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Uploaded Camera Video';
+        if (isEdit) {
+          setEditCamUrl(res.source);
+          if (!editCamName.trim()) {
+            setEditCamName(cleanName);
+          }
+        } else {
+          setNewCamUrl(res.source);
+          if (!newCamName.trim()) {
+            setNewCamName(cleanName);
+          }
+          if (!newCamId.trim() || cameras.some((c) => c.id.toUpperCase() === newCamId.trim().toUpperCase())) {
+            let nextNum = cameras.length + 1;
+            let candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
+            while (cameras.some((c) => c.id.toUpperCase() === candidateId.toUpperCase())) {
+              nextNum += 1;
+              candidateId = `CAM-${nextNum.toString().padStart(2, '0')}`;
+            }
+            setNewCamId(candidateId);
+          }
+        }
+      } else {
+        const err = res.error || 'Failed to upload video file.';
+        if (isEdit) setEditCamError(err);
+        else setAddCamError(err);
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'Error uploading video.';
+      if (isEdit) setEditCamError(errMsg);
+      else setAddCamError(errMsg);
+    } finally {
+      setIsModalUploading(false);
+      if (isEdit && editCamFileInputRef.current) editCamFileInputRef.current.value = '';
+      if (!isEdit && addCamFileInputRef.current) addCamFileInputRef.current.value = '';
+    }
   };
 
   const handleOpenEditCamera = (cam: CameraItem, e: React.MouseEvent) => {
@@ -266,22 +340,14 @@ export const App: React.FC = () => {
       return;
     }
 
-    // Validate uniqueness excluding the camera currently being edited
-    const isNameTaken = cameras.some(
+    // Validate uniqueness of ID excluding the camera currently being edited
+    const isIdTaken = cameras.some(
       (c) =>
         c.id !== editingCameraOriginalId &&
-        (c.id.toLowerCase() === id.toLowerCase() || c.name.toLowerCase() === name.toLowerCase())
+        c.id.toLowerCase() === id.toLowerCase()
     );
-    if (isNameTaken) {
-      setEditCamError(`Camera ID '${id}' or Name '${name}' is already in use by another camera.`);
-      return;
-    }
-
-    const isUrlTaken = cameras.some(
-      (c) => c.id !== editingCameraOriginalId && c.url.toLowerCase() === url.toLowerCase()
-    );
-    if (isUrlTaken) {
-      setEditCamError('This Stream URL is already assigned to another camera.');
+    if (isIdTaken) {
+      setEditCamError(`Camera ID '${id}' is already in use by another camera.`);
       return;
     }
 
@@ -295,13 +361,20 @@ export const App: React.FC = () => {
       setCameraId(id);
       setCameraName(name);
       setRtspUrl(url);
+      setIsPaused(false);
+      setStreamKey(Date.now());
       localStorage.setItem('ibvap_video_link', url);
+      probeAndConnect(url, id, name);
+    } else {
+      setStreamKey(Date.now());
+      saveCamera({ camera_id: id, name, source: url, status: 'online' }).catch(console.error);
     }
 
     setIsEditCameraModalOpen(false);
     setEditingCameraOriginalId('');
     setEditCamError('');
   };
+
 
   const handleDeleteCamera = (idToDelete: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -320,6 +393,7 @@ export const App: React.FC = () => {
 
   // Playback & Video Controls State
   const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [pausedCameras, setPausedCameras] = useState<Record<string, boolean>>({});
   const [isVideoEnded, setIsVideoEnded] = useState<boolean>(false);
   const [showAiOverlay, setShowAiOverlay] = useState<boolean>(true);
   const [fitMode, setFitMode] = useState<'contain' | 'cover'>('contain');
@@ -365,6 +439,25 @@ export const App: React.FC = () => {
     }
   }, [isConnected]);
 
+  // Global Spacebar shortcut for Play / Pause
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.code === 'Space' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA' &&
+        document.activeElement?.tagName !== 'SELECT' &&
+        !isAddCameraModalOpen &&
+        !isEditCameraModalOpen
+      ) {
+        e.preventDefault();
+        handleTogglePause();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isConnected, cameraId, rtspUrl, isPaused, pausedCameras, isAddCameraModalOpen, isEditCameraModalOpen]);
+
   // Close open popovers when clicking outside
   useEffect(() => {
     const handleGlobalClick = () => {
@@ -378,23 +471,31 @@ export const App: React.FC = () => {
   // Initial setup: connect WebSocket
   useEffect(() => {
     wsClient.connect();
+    let lastTargetsUpdate = 0;
     const unsubscribe = wsClient.subscribe((event: any) => {
       if (!event || !isConnectedRef.current) return;
       if (event.camera_id || event.track_id) {
         setActiveThreat(event);
       }
+      const now = performance.now();
       if (event.targets && Array.isArray(event.targets)) {
-        setDetectedTargets(event.targets);
+        if (now - lastTargetsUpdate > 250) {
+          lastTargetsUpdate = now;
+          setDetectedTargets(event.targets);
+        }
       } else if (event.track_id && event.threat_score !== undefined) {
-        setDetectedTargets((prev) => {
-          const idx = prev.findIndex((t) => t.track_id === event.track_id);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], ...event };
-            return updated;
-          }
-          return [event, ...prev.slice(0, 19)];
-        });
+        if (now - lastTargetsUpdate > 250) {
+          lastTargetsUpdate = now;
+          setDetectedTargets((prev) => {
+            const idx = prev.findIndex((t) => t.track_id === event.track_id);
+            if (idx >= 0) {
+              const updated = [...prev];
+              updated[idx] = { ...updated[idx], ...event };
+              return updated;
+            }
+            return [event, ...prev.slice(0, 19)];
+          });
+        }
       }
     });
 
@@ -408,7 +509,7 @@ export const App: React.FC = () => {
     if (!isConnected) return;
     const interval = setInterval(async () => {
       try {
-        const res = await fetch(`/api/v1/cameras/${cameraId}/targets?source=${encodeURIComponent(rtspUrl)}`);
+        const res = await fetch(`/api/v1/cameras/${encodeURIComponent(cameraId)}/targets?source=${encodeURIComponent(rtspUrl)}`);
         if (res.ok) {
           const data = await res.json();
           if (data && Array.isArray(data.targets)) {
@@ -472,6 +573,14 @@ export const App: React.FC = () => {
         setStreamKey(Date.now());
         localStorage.setItem('ibvap_video_link', cleanSource);
 
+        setCameras((prev) => {
+          const updated = prev.map((c) =>
+            c.id === camId ? { ...c, url: cleanSource, name: name.trim() || c.name } : c
+          );
+          localStorage.setItem('ibvap_cameras_list', JSON.stringify(updated));
+          return updated;
+        });
+
         const payload: Partial<Camera> = {
           camera_id: camId.trim().toUpperCase() || 'CAM-01',
           name: name.trim() || 'Surveillance Feed',
@@ -482,20 +591,35 @@ export const App: React.FC = () => {
         saveCamera(payload).catch(console.error);
         return { success: true };
       } else {
-        setConnectionStatus('failed');
-        setIsConnected(false);
-        const err = probeRes.error || `Unable to connect to '${cleanSource}'. Please verify the stream link or file.`;
-        setErrorMessage(err);
-        setStatusMessage('');
-        return { success: false, error: err };
+        // Fallback: Proceed to stream directly even if fast network probe was inconclusive
+        setConnectionStatus('connected');
+        setIsConnected(true);
+        setIsPaused(false);
+        setIsVideoEnded(false);
+        setStreamResolution('1080p');
+        setStatusMessage(probeRes.message || `Connected to '${cleanSource}'.`);
+        setErrorMessage('');
+        setStreamKey(Date.now());
+        localStorage.setItem('ibvap_video_link', cleanSource);
+
+        const payload: Partial<Camera> = {
+          camera_id: camId.trim().toUpperCase() || 'CAM-01',
+          name: name.trim() || 'Surveillance Feed',
+          source: cleanSource,
+          fps: 25,
+          status: 'online',
+        };
+        saveCamera(payload).catch(console.error);
+        return { success: true };
       }
     } catch (err: any) {
-      setConnectionStatus('failed');
-      setIsConnected(false);
-      const errMsg = err?.message || `Connection error for '${cleanSource}'.`;
-      setErrorMessage(errMsg);
-      setStatusMessage('');
-      return { success: false, error: errMsg };
+      // Direct stream fallback
+      setConnectionStatus('connected');
+      setIsConnected(true);
+      setIsPaused(false);
+      setStreamResolution('1080p');
+      setStreamKey(Date.now());
+      return { success: true };
     } finally {
       setIsConnecting(false);
     }
@@ -547,7 +671,7 @@ export const App: React.FC = () => {
     }
 
     try {
-      await fetch(`/api/v1/cameras/${currentCam}/stop?source=${encodeURIComponent(currentSource)}`, {
+      await fetch(`/api/v1/cameras/${encodeURIComponent(currentCam)}/stop?source=${encodeURIComponent(currentSource)}`, {
         method: 'POST',
       });
     } catch (err) {
@@ -567,9 +691,24 @@ export const App: React.FC = () => {
     try {
       const res = await uploadVideoFile(file);
       if (res.success && res.source) {
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Uploaded Video';
         setRtspUrl(res.source);
+        setCameraName(cleanName);
         localStorage.setItem('ibvap_video_link', res.source);
-        await probeAndConnect(res.source);
+
+        setCameras((prev) => {
+          const updated = prev.map((c) =>
+            c.id === cameraId ? { ...c, url: res.source!, name: cleanName } : c
+          );
+          localStorage.setItem('ibvap_cameras_list', JSON.stringify(updated));
+          return updated;
+        });
+
+        if (liveImgRef.current) {
+          liveImgRef.current.src = '';
+        }
+        setStreamKey(Date.now());
+        await probeAndConnect(res.source, cameraId, cleanName);
       } else {
         setConnectionStatus('failed');
         setErrorMessage(res.error || 'Failed to upload video file.');
@@ -583,14 +722,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleTogglePause = async () => {
+  const handleTogglePause = async (targetCamId = cameraId, targetCamUrl = rtspUrl) => {
     if (!isConnected) return;
     if (isVideoEnded) {
       handleReplay();
       return;
     }
-    if (!isPaused) {
-      if (liveImgRef.current && frozenCanvasRef.current) {
+    const currentlyPaused = pausedCameras[targetCamId] !== undefined ? pausedCameras[targetCamId] : (targetCamId === cameraId ? isPaused : false);
+    if (!currentlyPaused) {
+      if (targetCamId === cameraId && liveImgRef.current && frozenCanvasRef.current) {
         const img = liveImgRef.current;
         const canvas = frozenCanvasRef.current;
         const width = img.naturalWidth || img.clientWidth || 640;
@@ -606,17 +746,23 @@ export const App: React.FC = () => {
           }
         }
       }
-      setIsPaused(true);
+      setPausedCameras((prev) => ({ ...prev, [targetCamId]: true }));
+      if (targetCamId === cameraId) {
+        setIsPaused(true);
+      }
       try {
-        await fetch(`/api/v1/cameras/${cameraId}/pause?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' });
+        await fetch(`/api/v1/cameras/${encodeURIComponent(targetCamId)}/pause?source=${encodeURIComponent(targetCamUrl)}`, { method: 'POST' });
       } catch (err) {
         console.error('Pause request error:', err);
       }
     } else {
-      setIsPaused(false);
+      setPausedCameras((prev) => ({ ...prev, [targetCamId]: false }));
+      if (targetCamId === cameraId) {
+        setIsPaused(false);
+      }
       setStreamKey(Date.now());
       try {
-        await fetch(`/api/v1/cameras/${cameraId}/resume?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' });
+        await fetch(`/api/v1/cameras/${encodeURIComponent(targetCamId)}/resume?source=${encodeURIComponent(targetCamUrl)}`, { method: 'POST' });
       } catch (err) {
         console.error('Resume request error:', err);
       }
@@ -650,8 +796,8 @@ export const App: React.FC = () => {
   const handleStepFrame = async () => {
     if (!isConnected) return;
     try {
-      await fetch(`/api/v1/cameras/${cameraId}/step?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' });
-      const res = await fetch(`/api/v1/cameras/${cameraId}/snapshot?source=${encodeURIComponent(rtspUrl)}&t=${Date.now()}`);
+      await fetch(`/api/v1/cameras/${encodeURIComponent(cameraId)}/step?source=${encodeURIComponent(rtspUrl)}`, { method: 'POST' });
+      const res = await fetch(`/api/v1/cameras/${encodeURIComponent(cameraId)}/snapshot?source=${encodeURIComponent(rtspUrl)}&t=${Date.now()}`);
       if (res.ok) {
         const blob = await res.blob();
         const img = new Image();
@@ -675,7 +821,7 @@ export const App: React.FC = () => {
     if (!isConnected) return;
     try {
       setSnapshotNotice('Capturing...');
-      const res = await fetch(`/api/v1/cameras/${cameraId}/snapshot?source=${encodeURIComponent(rtspUrl)}&t=${Date.now()}`);
+      const res = await fetch(`/api/v1/cameras/${encodeURIComponent(cameraId)}/snapshot?source=${encodeURIComponent(rtspUrl)}&t=${Date.now()}`);
       if (!res.ok) throw new Error('Snapshot failed');
       const blob = await res.blob();
       const downloadUrl = URL.createObjectURL(blob);
@@ -949,18 +1095,17 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* 2. Main Workspace: Horizontally Symmetrical Floating Glass Panels */}
+      {/* 2. Main Workspace: Full-Width Video Viewport */}
       <main className="flex-1 relative flex min-h-0 overflow-hidden bg-transparent z-10 w-full">
-        <div className="flex-1 flex flex-col lg:flex-row gap-3.5 min-h-0 w-full h-full">
-          {/* 1. Live Video Viewport Glass Panel */}
-          {(workspaceMode === 'split' || workspaceMode === 'video') && (
-            <section
-              ref={videoContainerRef}
-              onClick={effectiveGrid === 1 ? handleVideoClick : undefined}
-              className={`flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 group ${
-                workspaceMode === 'split' ? 'flex-1' : 'w-full h-full'
-              } ${isConnected && effectiveGrid === 1 ? 'cursor-pointer select-none' : ''}`}
-            >
+        <div className="flex-1 flex flex-col min-h-0 w-full h-full">
+          {/* Live Video Viewport Glass Panel */}
+          <section
+            ref={videoContainerRef}
+            onClick={effectiveGrid === 1 ? handleVideoClick : undefined}
+            className={`w-full h-full flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 group ${
+              isConnected && effectiveGrid === 1 ? 'cursor-pointer select-none' : ''
+            }`}
+          >
               {/* Maximise / Minimise Button on Video Top Right Corner */}
               {isConnected && (
                 <button
@@ -1049,10 +1194,9 @@ export const App: React.FC = () => {
                       {/* Continuous Real-time Video Stream */}
                       <img
                         ref={liveImgRef}
-                        key={`${(pageCameras[0]?.id || cameraId)}-${streamKey}`}
-                        src={`/api/v1/cameras/${pageCameras[0]?.id || cameraId}/stream?source=${encodeURIComponent(pageCameras[0]?.url || rtspUrl)}`}
-                        alt={`Live stream ${pageCameras[0]?.id || cameraId}`}
-                        crossOrigin="anonymous"
+                        key={`${cameraId}-${streamKey}`}
+                        src={`/api/v1/cameras/${encodeURIComponent(cameraId)}/stream?source=${encodeURIComponent(rtspUrl)}`}
+                        alt={`Live stream ${cameraId}`}
                         className={`absolute inset-0 w-full h-full object-contain ${
                           isPaused ? 'opacity-0 pointer-events-none' : 'opacity-100'
                         } z-0`}
@@ -1121,21 +1265,30 @@ export const App: React.FC = () => {
                     className={`w-full h-full p-2.5 grid gap-2.5 ${
                       effectiveGrid === 2
                         ? 'grid-cols-1 md:grid-cols-2 grid-rows-1'
-                        : effectiveGrid <= 4
+                        : effectiveGrid === 3
+                        ? 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 grid-rows-1'
+                        : effectiveGrid === 4
                         ? 'grid-cols-2 grid-rows-2'
                         : effectiveGrid <= 6
                         ? 'grid-cols-3 grid-rows-2'
                         : 'grid-cols-4 grid-rows-2'
                     }`}
                   >
+
                     {pageCameras.map((cam) => {
                       const isSelected = cam.id === cameraId;
+                      const isCamPaused = pausedCameras[cam.id] || false;
                       return (
                         <div
                           key={cam.id}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleSelectCamera(cam);
+                          }}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectCamera(cam);
+                            setGridCount(1);
                           }}
                           className={`relative overflow-hidden rounded-xl bg-neutral-950/80 border transition-all duration-200 cursor-pointer flex items-center justify-center group/cam ${
                             isSelected
@@ -1144,18 +1297,35 @@ export const App: React.FC = () => {
                           }`}
                         >
                           {/* Stream Image */}
-                          {isConnected ? (
-                            <img
-                              key={`${cam.id}-${streamKey}`}
-                              src={`/api/v1/cameras/${cam.id}/stream?source=${encodeURIComponent(cam.url)}`}
-                              alt={cam.name}
-                              crossOrigin="anonymous"
-                              className="w-full h-full object-contain"
-                            />
-                          ) : (
-                            <div className="flex flex-col items-center justify-center p-4 text-center text-neutral-600 gap-1.5">
-                              <Video className="w-6 h-6 opacity-40 text-neutral-400" />
-                              <span className="text-[11px] font-mono text-neutral-400">{cam.id} Standby</span>
+                          <img
+                            key={`${cam.id}-${streamKey}`}
+                            src={`/api/v1/cameras/${encodeURIComponent(cam.id)}/stream?source=${encodeURIComponent(cam.url)}`}
+                            alt={cam.name}
+                            className="w-full h-full object-contain"
+                          />
+
+                          {/* Hover Play / Pause Button in Grid Tile */}
+                          {isConnected && (
+                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleTogglePause(cam.id, cam.url);
+                                }}
+                                className={`pointer-events-auto p-2.5 rounded-full glass-pill bg-black/60 border border-white/25 text-white transition-all duration-200 cursor-pointer hover:scale-110 drop-shadow-xl ${
+                                  isCamPaused
+                                    ? 'opacity-100 scale-100'
+                                    : 'opacity-0 group-hover/cam:opacity-100 scale-95 group-hover/cam:scale-100'
+                                }`}
+                                title={isCamPaused ? `Play ${cam.id}` : `Pause ${cam.id}`}
+                              >
+                                {isCamPaused ? (
+                                  <Play className="w-5 h-5 text-emerald-400 fill-emerald-400 translate-x-0.5" />
+                                ) : (
+                                  <Pause className="w-5 h-5 text-white" />
+                                )}
+                              </button>
                             </div>
                           )}
 
@@ -1164,9 +1334,9 @@ export const App: React.FC = () => {
                             <span className="text-[11px] font-mono font-bold text-white">{cam.id}</span>
                             <span className="text-[10px] text-neutral-300 truncate max-w-[130px]">{cam.name}</span>
                             <div className="flex items-center gap-1 ml-0.5">
-                              <div className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-neutral-500'}`} />
+                              <div className={`w-1.5 h-1.5 rounded-full ${isConnected && !isCamPaused ? 'bg-emerald-400 animate-pulse' : isCamPaused ? 'bg-amber-400' : 'bg-neutral-500'}`} />
                               <span className={`text-[10px] font-mono font-bold ${isSelected ? 'text-emerald-400' : 'text-neutral-400'}`}>
-                                {isSelected ? 'ACTIVE' : 'FEED'}
+                                {isSelected ? (isCamPaused ? 'PAUSED' : 'ACTIVE') : (isCamPaused ? 'PAUSED' : 'FEED')}
                               </span>
                             </div>
                           </div>
@@ -1184,27 +1354,6 @@ export const App: React.FC = () => {
                 )}
               </div>
             </section>
-          )}
-
-          {/* 2. Real-Time 3D Tactical Map Glass Panel (Symmetrical to Live Video) */}
-          {(workspaceMode === 'split' || workspaceMode === '3d') && (
-            <section
-              className={`flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 ${
-                workspaceMode === 'split' ? 'flex-1' : 'w-full h-full'
-              }`}
-            >
-              <TacticalMap3D
-                isConnected={isConnected}
-                videoSource={rtspUrl}
-                cameras={cameras}
-                targets={isConnected ? detectedTargets : []}
-                activeCameraId={cameraId}
-                selectedTargetId={selectedTargetId}
-                onSelectTarget={(id) => setSelectedTargetId(id)}
-                className="w-full h-full"
-              />
-            </section>
-          )}
         </div>
 
         {/* 3. Floating Flyout Side Drawer: Target Intelligence */}
@@ -1459,11 +1608,7 @@ export const App: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsCameraMenuOpen(false);
-                        setAddCamError('');
-                        setIsAddCameraModalOpen(true);
-                      }}
+                      onClick={handleOpenAddCamera}
                       className="flex items-center justify-center gap-1 h-7 px-3.5 rounded-full bg-transparent border border-transparent text-neutral-300 hover:text-white hover:font-bold hover:scale-105 hover:drop-shadow-[0_0_8px_rgba(255,255,255,0.7)] text-xs font-medium transition-all duration-200 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1512,6 +1657,12 @@ export const App: React.FC = () => {
                             setGridCount(count);
                             setCameraPageIndex(0);
                             setIsViewMenuOpen(false);
+                            setIsPaused(false);
+                            setPausedCameras({});
+                            setStreamKey(Date.now());
+                            for (const c of cameras) {
+                              fetch(`/api/v1/cameras/${encodeURIComponent(c.id)}/resume?source=${encodeURIComponent(c.url)}`, { method: 'POST' }).catch(() => {});
+                            }
                           }}
                           className={`w-full flex items-center justify-between px-3.5 py-1.5 rounded-full text-xs transition-all duration-200 cursor-pointer ${
                             isSelected
@@ -1576,7 +1727,7 @@ export const App: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept="video/mp4,video/avi,video/mkv,video/mov,video/webm"
+              accept="video/*,.mp4,.avi,.mkv,.mov,.webm,.m4v,.flv,.wmv,.ts"
               onChange={handleFileUpload}
               className="hidden"
             />
@@ -1585,7 +1736,10 @@ export const App: React.FC = () => {
             <button
               type="button"
               disabled={isUploading || isConnecting}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => {
+                if (fileInputRef.current) fileInputRef.current.value = '';
+                fileInputRef.current?.click();
+              }}
               className="h-8 px-4 rounded-full bg-transparent border-none text-neutral-300 hover:text-white hover:font-bold hover:scale-105 hover:drop-shadow-[0_0_8px_rgba(255,255,255,0.7)] text-xs font-medium transition-all duration-200 cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 shrink-0 self-center leading-none select-none"
               title="Upload video"
             >
@@ -1594,7 +1748,7 @@ export const App: React.FC = () => {
               ) : (
                 <Upload className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline text-[11px] leading-none">Upload</span>
+              <span className="hidden sm:inline text-[11px] leading-none">{isUploading ? 'Uploading...' : 'Upload'}</span>
             </button>
 
             {/* Connect / Disconnect Action Button (Transparent with Red Glow on Disconnect) */}
@@ -1660,11 +1814,10 @@ export const App: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-mono uppercase text-neutral-400 mb-1">
-                  Camera ID <span className="text-rose-400">*</span> (Unique)
+                  Camera ID (Auto-Generated or Custom)
                 </label>
                 <input
                   type="text"
-                  required
                   placeholder="e.g. CAM-05"
                   value={newCamId}
                   onChange={(e) => {
@@ -1681,7 +1834,7 @@ export const App: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Sector 5 - Gate Entrance"
+                  placeholder="Enter Camera Name"
                   value={newCamName}
                   onChange={(e) => {
                     setNewCamName(e.target.value);
@@ -1695,17 +1848,80 @@ export const App: React.FC = () => {
                 <label className="block text-[11px] font-mono uppercase text-neutral-400 mb-1">
                   Stream URL / Video Path <span className="text-rose-400">*</span> (Unique)
                 </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="rtsp://... or data/videos/... or 0"
-                  value={newCamUrl}
-                  onChange={(e) => {
-                    setNewCamUrl(e.target.value);
-                    setAddCamError('');
-                  }}
-                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/15 text-white text-xs font-mono focus:outline-none focus:border-white/40"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter Stream URL, Video Path, or Webcam 0"
+                    value={newCamUrl}
+                    onChange={(e) => {
+                      setNewCamUrl(e.target.value);
+                      setAddCamError('');
+                    }}
+                    className="w-full pl-3 pr-24 py-2 rounded-xl bg-white/5 border border-white/15 text-white text-xs font-mono focus:outline-none focus:border-white/40"
+                  />
+                  <input
+                    ref={addCamFileInputRef}
+                    type="file"
+                    accept="video/*,.mp4,.avi,.mkv,.mov,.webm,.m4v,.flv,.wmv,.ts"
+                    onChange={(e) => handleModalUpload(e, false)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={isModalUploading}
+                    onClick={() => {
+                      if (addCamFileInputRef.current) addCamFileInputRef.current.value = '';
+                      addCamFileInputRef.current?.click();
+                    }}
+                    className="absolute right-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                    title="Upload video from disk"
+                  >
+                    {isModalUploading ? (
+                      <RefreshCw className="w-3 h-3 animate-spin text-neutral-200" />
+                    ) : (
+                      <Upload className="w-3 h-3 text-neutral-200" />
+                    )}
+                    <span>{isModalUploading ? 'Uploading...' : 'Upload'}</span>
+                  </button>
+                </div>
+
+                {/* Instant Video Presets from data/videos */}
+                <div className="mt-2.5">
+                  <span className="text-[10px] font-mono text-neutral-400 block mb-1">
+                    Or select from surveillance recordings:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {[
+                      { name: 'WhatsApp Footage 1', url: 'data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4' },
+                      { name: 'WhatsApp Footage 2', url: 'data/videos/WhatsApp_Video_2026-09-16_at_6.50.05_PM.mp4' },
+                      { name: 'WhatsApp Footage 3', url: 'data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4' },
+                      { name: 'WhatsApp Footage 4', url: 'data/videos/WhatsApp_Video_2026-09-16_at_6.51.34_PM.mp4' },
+                      { name: 'Perimeter Feed', url: 'data/videos/test_perimeter_01.mp4' },
+                      { name: 'Checkpoint Gate', url: 'data/videos/test_checkpoint_03.mp4' },
+                      { name: 'Night Thermal', url: 'data/videos/test_thermal_06.mp4' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.url}
+                        type="button"
+                        onClick={() => {
+                          setNewCamUrl(preset.url);
+                          if (!newCamName.trim() || newCamName.startsWith('Sector')) {
+                            setNewCamName(preset.name);
+                          }
+                          setAddCamError('');
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-mono transition border cursor-pointer ${
+                          newCamUrl === preset.url
+                            ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-neutral-300 hover:border-white/30 hover:text-white'
+                        }`}
+                      >
+                        {preset.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
@@ -1767,7 +1983,7 @@ export const App: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. CAM-01"
+                  placeholder="Enter Camera ID"
                   value={editCamId}
                   onChange={(e) => {
                     setEditCamId(e.target.value.toUpperCase());
@@ -1779,11 +1995,11 @@ export const App: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-mono uppercase text-neutral-400 mb-1">
-                  Camera Name (Unique)
+                  Camera Name
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Sector 1 - Perimeter 4K"
+                  placeholder="Enter Camera Name"
                   value={editCamName}
                   onChange={(e) => {
                     setEditCamName(e.target.value);
@@ -1795,19 +2011,45 @@ export const App: React.FC = () => {
 
               <div>
                 <label className="block text-[11px] font-mono uppercase text-neutral-400 mb-1">
-                  Stream URL / Video Path <span className="text-rose-400">*</span> (Unique)
+                  Stream URL / Video Path <span className="text-rose-400">*</span>
                 </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="rtsp://... or data/videos/... or 0"
-                  value={editCamUrl}
-                  onChange={(e) => {
-                    setEditCamUrl(e.target.value);
-                    setEditCamError('');
-                  }}
-                  className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/15 text-white text-xs font-mono focus:outline-none focus:border-white/40"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter Stream URL, Video Path, or Webcam 0"
+                    value={editCamUrl}
+                    onChange={(e) => {
+                      setEditCamUrl(e.target.value);
+                      setEditCamError('');
+                    }}
+                    className="w-full pl-3 pr-24 py-2 rounded-xl bg-white/5 border border-white/15 text-white text-xs font-mono focus:outline-none focus:border-white/40"
+                  />
+                  <input
+                    ref={editCamFileInputRef}
+                    type="file"
+                    accept="video/*,.mp4,.avi,.mkv,.mov,.webm,.m4v,.flv,.wmv,.ts"
+                    onChange={(e) => handleModalUpload(e, true)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={isModalUploading}
+                    onClick={() => {
+                      if (editCamFileInputRef.current) editCamFileInputRef.current.value = '';
+                      editCamFileInputRef.current?.click();
+                    }}
+                    className="absolute right-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-neutral-200 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                    title="Upload video from disk"
+                  >
+                    {isModalUploading ? (
+                      <RefreshCw className="w-3 h-3 animate-spin text-neutral-200" />
+                    ) : (
+                      <Upload className="w-3 h-3 text-neutral-200" />
+                    )}
+                    <span>{isModalUploading ? 'Uploading...' : 'Upload'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">

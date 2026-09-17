@@ -2,7 +2,7 @@
 import asyncio
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, delete, and_
-from apps.backend.database.session import AsyncSessionLocal
+from apps.backend.database import session as sess_module
 from apps.backend.models.event import ThreatEvent
 from apps.backend.models.evidence import Evidence
 from apps.backend.models.camera_health import CameraHealth
@@ -25,7 +25,7 @@ class RetentionService:
         health_cutoff = now - timedelta(days=settings.HEALTH_RETENTION_DAYS)
 
         try:
-            async with AsyncSessionLocal() as session:
+            async with sess_module.AsyncSessionLocal() as session:
                 # 1. Prune LOW severity evidence older than 3 days
                 low_ev_stmt = (
                     select(Evidence.evidence_id)
@@ -56,6 +56,7 @@ class RetentionService:
     async def run_worker(self):
         self._running = True
         logger.info("retention_worker_started")
+        await asyncio.sleep(5.0)
         while self._running:
             await self.run_retention_cycle()
             # Run once every 12 hours

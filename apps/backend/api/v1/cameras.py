@@ -9,14 +9,14 @@ import logging
 import urllib.request
 import numpy as np
 from typing import List, Optional, Tuple
-from fastapi import APIRouter, Depends, Query, Path, status, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, Query, Path, status, HTTPException, UploadFile, File, Request
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 from apps.backend.api.deps import get_db, verify_api_key, verify_read_api_key
-from apps.backend.database.session import AsyncSessionLocal
+from apps.backend.database import session as sess_module
 from apps.backend.schemas.camera import CameraCreate, CameraUpdate, CameraResponse, CameraDetailResponse
 from apps.backend.schemas.health import (
     CameraHealthCreate,
@@ -25,7 +25,17 @@ from apps.backend.schemas.health import (
 )
 from apps.backend.services.camera_service import camera_service
 
+import base64
+from apps.inference.detector.schemas import DetectionResult
+from apps.inference.detector.detector import ObjectDetector
+from apps.inference.tracker.tracker import SimpleTrackState
+from apps.inference.pipeline.orchestrator import CoreAIOrchestrator
+from apps.backend.services.broadcaster import broadcaster
+
 router = APIRouter()
+
+_streamer_pool: dict = {}
+_streamer_pool_lock = threading.Lock()
 
 
 def _generate_standby_frame(camera_id: str, message: str = "STREAM CONNECTING...") -> bytes:
@@ -43,12 +53,61 @@ async def upload_video(file: UploadFile = File(...)):
     if not file or not file.filename:
         raise HTTPException(status_code=400, detail="No video file provided.")
     
+    this_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(this_dir, "../../../../"))
+    dest_dir = os.path.join(repo_root, "data", "videos")
+    os.makedirs(dest_dir, exist_ok=True)
     os.makedirs("data/videos", exist_ok=True)
-    clean_name = re.sub(r'[^a-zA-Z0-9_.-]', '_', file.filename)
-    dest_path = os.path.join("data", "videos", clean_name)
     
-    with open(dest_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    clean_name = re.sub(r'[^a-zA-Z0-9_.-]', '_', file.filename)
+    base_name, ext = os.path.splitext(clean_name)
+    if not ext:
+        ext = ".mp4"
+        clean_name = f"{base_name}{ext}"
+    
+    # 1. Gracefully release any active streamer currently holding this filename in Windows
+    with _streamer_pool_lock:
+        for k, st in list(_streamer_pool.items()):
+            if st.source and (clean_name in st.source or os.path.basename(st.source) == clean_name):
+                try:
+                    st.stop()
+                except Exception:
+                    pass
+                _streamer_pool.pop(k, None)
+                
+    dest_path = os.path.join(dest_dir, clean_name)
+        
+    # 2. Write file safely with non-blocking async chunks and Windows lock fallback
+    written = False
+    for attempt in range(5):
+        try:
+            await file.seek(0)
+            with open(dest_path, "wb") as buffer:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    buffer.write(chunk)
+            written = True
+            break
+        except PermissionError:
+            clean_name = f"{base_name}_{int(time.time())}_{attempt}{ext}"
+            dest_path = os.path.join(dest_dir, clean_name)
+            await asyncio.sleep(0.05)
+        except Exception as e:
+            logger.warning(f"Upload write attempt {attempt} failed: {e}")
+            await asyncio.sleep(0.05)
+            
+    if not written:
+        clean_name = f"{base_name}_{int(time.time())}_{os.getpid()}{ext}"
+        dest_path = os.path.join(dest_dir, clean_name)
+        await file.seek(0)
+        with open(dest_path, "wb") as buffer:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                buffer.write(chunk)
         
     source_url = f"data/videos/{clean_name}".replace("\\", "/")
     return {
@@ -63,7 +122,7 @@ def _sanitize_stream_source(src: str) -> str:
     """Normalize and auto-correct common URL typos (e.g. rtsp//:, rtsp:/, etc.)."""
     if not src:
         return ""
-    s = str(src).strip()
+    s = str(src).strip().strip('"\'')
     if s.isdigit():
         return s
     s = re.sub(r"^rtsp[\/:]+", "rtsp://", s, flags=re.IGNORECASE)
@@ -74,12 +133,16 @@ def _sanitize_stream_source(src: str) -> str:
 
 
 def _resolve_local_video_path(src: str) -> Optional[str]:
-    """Find local video file across all possible workspace and relative paths."""
+    """Find local video file across all possible workspace, relative, and fuzzy matching paths."""
     if not src:
         return None
-    s = str(src).strip()
+    s = str(src).strip().strip('"\'')
     if s.isdigit() or s.startswith(("rtsp://", "rtsps://", "http://", "https://")):
         return None
+
+    # Strip file:// URI prefix if present
+    if s.startswith("file://"):
+        s = s[7:].lstrip("/")
 
     clean = os.path.normpath(s)
     filename = os.path.basename(clean)
@@ -107,6 +170,39 @@ def _resolve_local_video_path(src: str) -> Optional[str]:
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
             return os.path.abspath(candidate)
+
+    # 1. Try appending video extensions (.mp4, .avi, etc.)
+    video_extensions = [".mp4", ".avi", ".mkv", ".mov", ".webm"]
+    for candidate in candidates:
+        for ext in video_extensions:
+            cand_ext = candidate + ext
+            if cand_ext and os.path.isfile(cand_ext):
+                return os.path.abspath(cand_ext)
+
+    # 2. Fuzzy / Prefix match inside data/videos directory
+    search_dirs = [
+        os.path.join(cwd, "data", "videos"),
+        os.path.join(repo_root, "data", "videos"),
+    ]
+    raw_query = filename.lower().rstrip(".").strip()
+    
+    for vdir in search_dirs:
+        if os.path.isdir(vdir):
+            files = [f for f in os.listdir(vdir) if not f.startswith('.')]
+            # Exact match without extension
+            for f in files:
+                f_base = os.path.splitext(f.lower())[0]
+                if f.lower() == raw_query or f_base == raw_query:
+                    return os.path.abspath(os.path.join(vdir, f))
+            # Prefix match
+            for f in files:
+                f_base = os.path.splitext(f.lower())[0]
+                if f.lower().startswith(raw_query) or f_base.startswith(raw_query) or raw_query.startswith(f_base):
+                    return os.path.abspath(os.path.join(vdir, f))
+            # Substring match
+            for f in files:
+                if raw_query in f.lower() or f.lower() in raw_query:
+                    return os.path.abspath(os.path.join(vdir, f))
 
     return None
 
@@ -194,7 +290,7 @@ async def list_cameras(
 
 @router.get("/{camera_id}", response_model=CameraDetailResponse, summary="Get camera details")
 async def get_camera(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     db: AsyncSession = Depends(get_db),
     _auth: Optional[str] = Depends(verify_read_api_key),
 ):
@@ -216,7 +312,7 @@ async def create_camera(
 @router.put("/{camera_id}", response_model=CameraResponse, summary="Update camera")
 async def update_camera(
     cam_up: CameraUpdate,
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     db: AsyncSession = Depends(get_db),
     _auth: Optional[str] = Depends(verify_read_api_key),
 ):
@@ -226,7 +322,7 @@ async def update_camera(
 
 @router.delete("/{camera_id}", status_code=status.HTTP_200_OK, summary="Delete camera")
 async def delete_camera(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     db: AsyncSession = Depends(get_db),
     _auth: Optional[str] = Depends(verify_read_api_key),
 ):
@@ -235,51 +331,58 @@ async def delete_camera(
     return {"message": f"Camera {camera_id} successfully deleted."}
 
 
-import base64
-from apps.inference.detector.detector import ObjectDetector
-from apps.inference.tracker.tracker import SimpleTrackState
-from apps.inference.pipeline.orchestrator import CoreAIOrchestrator
-from apps.backend.services.broadcaster import broadcaster
-
-_streamer_pool: dict[str, "LowLatencyStreamer"] = {}
-_streamer_pool_lock = threading.Lock()
 
 
 def get_or_create_streamer(camera_id: str, source_str: str) -> "LowLatencyStreamer":
-    """Get active persistent streamer or create one for the given source."""
+    """Get active persistent streamer or create one for the given source strictly keyed by camera_id."""
     clean = str(source_str).strip()
     cam = str(camera_id).strip()
     with _streamer_pool_lock:
-        if cam in _streamer_pool and _streamer_pool[cam].running and _streamer_pool[cam].source == clean:
-            return _streamer_pool[cam]
-        if clean in _streamer_pool and _streamer_pool[clean].running:
-            st = _streamer_pool[clean]
-            _streamer_pool[cam] = st
-            return st
-        if cam in _streamer_pool:
+        if cam in _streamer_pool and _streamer_pool[cam].running:
+            st = _streamer_pool[cam]
+            if st.source == clean:
+                return st
+            # Source changed for this camera, stop old streamer
             try:
-                _streamer_pool[cam].stop()
+                st.stop()
             except Exception:
                 pass
         st = LowLatencyStreamer(cam, clean)
-        _streamer_pool[clean] = st
         _streamer_pool[cam] = st
         return st
 
 
+
 def find_streamer(camera_id: str, source_str: Optional[str] = None) -> Optional["LowLatencyStreamer"]:
     cam = str(camera_id).strip()
+    clean = str(source_str).strip() if source_str else ""
     with _streamer_pool_lock:
-        if cam in _streamer_pool and _streamer_pool[cam].running:
-            return _streamer_pool[cam]
-        if source_str:
-            clean = str(source_str).strip()
+        if clean:
+            if cam in _streamer_pool and _streamer_pool[cam].running and _streamer_pool[cam].source == clean:
+                return _streamer_pool[cam]
             if clean in _streamer_pool and _streamer_pool[clean].running:
                 return _streamer_pool[clean]
+            # Streamer for cam has different source, create/switch to requested source
+            return get_or_create_streamer(cam, clean)
+        if cam in _streamer_pool and _streamer_pool[cam].running:
+            return _streamer_pool[cam]
         for st in _streamer_pool.values():
             if st.running:
                 return st
         return None
+
+
+_shared_detector: Optional[ObjectDetector] = None
+_shared_detector_lock = threading.Lock()
+
+
+def get_shared_detector() -> ObjectDetector:
+    """Provide a thread-safe shared ObjectDetector instance to reduce memory and thread footprint."""
+    global _shared_detector
+    with _shared_detector_lock:
+        if _shared_detector is None:
+            _shared_detector = ObjectDetector()
+        return _shared_detector
 
 
 class LowLatencyStreamer:
@@ -298,16 +401,23 @@ class LowLatencyStreamer:
         self.active_tracks: list = []
         self.lock = threading.Lock()
         
-        # Decoupled AI worker sync
+        # Decoupled AI worker sync with best-clarity frame selection
         self.pending_ai_frame = None
+        self.pending_ai_dims: Optional[Tuple[int, int]] = None
         self.ai_lock = threading.Lock()
         self.ai_event = threading.Event()
+        
+        # Clarity selection window (reduces 30 FPS video to 10 FPS for AI inference)
+        self.clarity_window_size = 3
+        self._clarity_best_score = -1.0
+        self._clarity_best_frame: Optional[np.ndarray] = None
+        self._clarity_window_count = 0
         
         self.running = True
         self.is_paused = False
         self.is_ended = False
         self.show_overlays = True
-        self.detector = ObjectDetector()
+        self.detector = get_shared_detector()
         self.tracker = SimpleTrackState(iou_threshold=0.12, max_lost_frames=30, min_hits=1)
         self.orchestrator = CoreAIOrchestrator()
         self._last_rendered_track_ids = set()
@@ -315,7 +425,7 @@ class LowLatencyStreamer:
         self.frame_index = 0
         self.fps = 30.0
         self.duration = 0.0
-        self.total_frames = 0
+        self.prev_gray_frame = None
         self.playback_speed = 1.0
         self.current_time = 0.0
         self.pending_seek_frame: Optional[int] = None
@@ -332,6 +442,7 @@ class LowLatencyStreamer:
     def _open_cap(self):
         try:
             src = self.source
+            cap = None
             if src.isdigit():
                 idx = int(src)
                 cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
@@ -339,7 +450,6 @@ class LowLatencyStreamer:
                     cap = cv2.VideoCapture(idx)
                 if cap and cap.isOpened():
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                return cap
             elif src.startswith(("rtsp://", "rtsps://")):
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                     "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0|buffer_size;1024|probesize;32|analyzeduration;0|sync;ext|stimeout;3000000"
@@ -354,7 +464,6 @@ class LowLatencyStreamer:
                     cap = cv2.VideoCapture(src)
                 if cap and cap.isOpened():
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                return cap
             elif src.startswith(("http://", "https://")):
                 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = (
                     "timeout;10000000|user_agent;Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
@@ -362,7 +471,6 @@ class LowLatencyStreamer:
                 cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
                 if not cap or not cap.isOpened():
                     cap = cv2.VideoCapture(src)
-                return cap
             else:
                 if "OPENCV_FFMPEG_CAPTURE_OPTIONS" in os.environ:
                     del os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"]
@@ -370,7 +478,20 @@ class LowLatencyStreamer:
                 cap = cv2.VideoCapture(resolved_path)
                 if not cap or not cap.isOpened():
                     cap = cv2.VideoCapture(src)
-                return cap
+
+            if cap and cap.isOpened():
+                ret, first_frame = cap.read()
+                if ret and first_frame is not None:
+                    with self.raw_frame_lock:
+                        self.latest_raw_frame = first_frame
+                    ret_enc, buf = cv2.imencode(".jpg", first_frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                    if ret_enc:
+                        with self.lock:
+                            self.latest_jpeg = buf.tobytes()
+                            self.latest_frame = first_frame
+                    if not (src.isdigit() or src.startswith(("rtsp://", "rtsps://"))):
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            return cap
         except Exception:
             return None
 
@@ -472,45 +593,22 @@ class LowLatencyStreamer:
                     text_color = (255, 255, 255)
                     label = f"{trk.track_id} {trk.object_type.upper()} ({score} PTS)"
 
-                # Bounding box
-                cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2, cv2.LINE_AA)
+                # Simple, crisp, low-overhead bounding rectangle
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 2)
 
-                # Ground-contact foot tracking ellipse (anchoring 2D detection to 3D ground plane)
-                foot_cx = int((x1 + x2) / 2)
-                foot_cy = int(y2)
-                radius_x = max(8, int((x2 - x1) * 0.35))
-                radius_y = max(3, int(radius_x * 0.35))
-                cv2.ellipse(annotated, (foot_cx, foot_cy), (radius_x, radius_y), 0, 0, 360, box_color, 1, cv2.LINE_AA)
-                cv2.circle(annotated, (foot_cx, foot_cy), 2, box_color, -1, cv2.LINE_AA)
-
-                # Corner accent lines for tactical UI
-                corner_len = max(8, min(20, (x2 - x1) // 4))
-                # Top-left
-                cv2.line(annotated, (x1, y1), (x1 + corner_len, y1), box_color, 3)
-                cv2.line(annotated, (x1, y1), (x1, y1 + corner_len), box_color, 3)
-                # Top-right
-                cv2.line(annotated, (x2, y1), (x2 - corner_len, y1), box_color, 3)
-                cv2.line(annotated, (x2, y1), (x2, y1 + corner_len), box_color, 3)
-                # Bottom-left
-                cv2.line(annotated, (x1, y2), (x1 + corner_len, y2), box_color, 3)
-                cv2.line(annotated, (x1, y2), (x1, y2 - corner_len), box_color, 3)
-                # Bottom-right
-                cv2.line(annotated, (x2, y2), (x2 - corner_len, y2), box_color, 3)
-                cv2.line(annotated, (x2, y2), (x2, y2 - corner_len), box_color, 3)
-
-                # Top label badge
-                font_scale = 0.38
+                # Clean, compact top label badge
+                font_scale = 0.40
                 thickness = 1
                 (text_w, text_h), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
-                badge_y1 = max(0, y1 - text_h - 8)
+                badge_y1 = max(0, y1 - text_h - 6)
                 badge_y2 = y1
-                badge_x2 = min(w_f, x1 + text_w + 12)
+                badge_x2 = min(w_f, x1 + text_w + 8)
 
                 cv2.rectangle(annotated, (x1, badge_y1), (badge_x2, badge_y2), badge_bg, -1)
                 cv2.putText(
                     annotated,
                     label,
-                    (x1 + 6, y1 - 4),
+                    (x1 + 4, y1 - 3),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     font_scale,
                     text_color,
@@ -548,8 +646,17 @@ class LowLatencyStreamer:
 
         return annotated, current_targets
 
+    def _calculate_frame_clarity(self, frame: np.ndarray) -> float:
+        """Calculate sharpness/clarity score (<0.1ms) using Laplacian variance on downsampled grayscale thumbnail."""
+        try:
+            small_gray = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_AREA)
+            lap = cv2.Laplacian(small_gray, cv2.CV_32F)
+            return float(lap.var())
+        except Exception:
+            return 0.0
+
     def _ai_worker(self):
-        """Dedicated background AI worker running YOLO inference efficiently without stalling video playback."""
+        """Dedicated background AI worker running YOLO inference on downscaled, best-clarity frames."""
         while self.running:
             self.ai_event.wait(timeout=0.05)
             self.ai_event.clear()
@@ -557,20 +664,41 @@ class LowLatencyStreamer:
                 break
 
             frame_copy = None
+            orig_dims = None
             with self.ai_lock:
                 if self.pending_ai_frame is not None:
                     frame_copy = self.pending_ai_frame
+                    orig_dims = self.pending_ai_dims
                     self.pending_ai_frame = None
+                    self.pending_ai_dims = None
 
             if frame_copy is not None:
                 try:
-                    # Light downscaling if frame is large to accelerate YOLO inference
-                    h_c, w_c = frame_copy.shape[:2]
-                    if w_c > 960:
-                        s_c = 960.0 / w_c
-                        frame_copy = cv2.resize(frame_copy, (960, int(h_c * s_c)), interpolation=cv2.INTER_AREA)
-
                     detections = self.detector.detect(frame_copy)
+                    
+                    # If inference ran on downscaled frame, map bounding box coordinates back to full render canvas
+                    if orig_dims is not None:
+                        orig_w, orig_h = orig_dims
+                        curr_h, curr_w = frame_copy.shape[:2]
+                        if curr_w != orig_w or curr_h != orig_h:
+                            scale_x = float(orig_w) / float(curr_w)
+                            scale_y = float(orig_h) / float(curr_h)
+                            rescaled_detections = []
+                            for d in detections:
+                                x1, y1, x2, y2 = d.bbox
+                                rx1 = int(round(x1 * scale_x))
+                                ry1 = int(round(y1 * scale_y))
+                                rx2 = int(round(x2 * scale_x))
+                                ry2 = int(round(y2 * scale_y))
+                                rescaled_detections.append(
+                                    DetectionResult(
+                                        class_name=d.class_name,
+                                        confidence=d.confidence,
+                                        bbox=(rx1, ry1, rx2, ry2),
+                                    )
+                                )
+                            detections = rescaled_detections
+
                     updated = self.tracker.update(detections, camera_id=self.camera_id)
                     with self.lock:
                         self.active_tracks = updated
@@ -697,11 +825,39 @@ class LowLatencyStreamer:
                     scale = 1280.0 / w
                     frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
 
-                # Dispatch frame copy to background AI thread (every 2nd frame for 15 FPS AI inference)
-                if self.frame_index % 2 == 0 and self.pending_ai_frame is None and not self.is_paused:
-                    with self.ai_lock:
-                        self.pending_ai_frame = frame.copy()
-                    self.ai_event.set()
+                # Evaluate frame clarity and select best frame in 3-frame window (30 FPS -> 10 FPS AI inference)
+                clarity = self._calculate_frame_clarity(frame)
+                self._clarity_window_count += 1
+                if clarity > self._clarity_best_score or self._clarity_best_frame is None:
+                    self._clarity_best_score = clarity
+                    self._clarity_best_frame = frame.copy()
+
+                if self._clarity_window_count >= self.clarity_window_size:
+                    if self._clarity_best_frame is not None and self.pending_ai_frame is None and not self.is_paused:
+                        best_f = self._clarity_best_frame
+                        orig_h, orig_w = best_f.shape[:2]
+                        # Downscale best clarity frame to 640px for ultra-fast model inference on low-end hardware
+                        target_w = 640
+                        if orig_w > target_w:
+                            scale_ai = target_w / float(orig_w)
+                            ai_input_frame = cv2.resize(best_f, (target_w, int(orig_h * scale_ai)), interpolation=cv2.INTER_AREA)
+                        else:
+                            ai_input_frame = best_f
+
+                        with self.ai_lock:
+                            self.pending_ai_frame = ai_input_frame
+                            self.pending_ai_dims = (orig_w, orig_h)
+                        self.ai_event.set()
+
+                    self._clarity_best_score = -1.0
+                    self._clarity_best_frame = None
+                    self._clarity_window_count = 0
+
+                # Optical flow frame-to-frame pixel tracking for buttery 30 FPS motion
+                curr_gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                if self.prev_gray_frame is not None:
+                    self.tracker.track_optical_flow(self.prev_gray_frame, curr_gray)
+                self.prev_gray_frame = curr_gray
 
                 # Get currently active tracked objects
                 tracks_to_render = self.tracker.get_active_tracks(self.camera_id)
@@ -728,8 +884,8 @@ class LowLatencyStreamer:
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
 
-                # Real-time synchronization of targets for 3D Tactical Map & Side Panel (15 Hz)
-                if self.frame_index % 2 == 0:
+                # Real-time synchronization of targets for 3D Tactical Map & Side Panel (~3 Hz)
+                if self.frame_index % 10 == 0:
                     broadcaster.broadcast_sync("targets.update", {
                         "camera_id": self.camera_id,
                         "targets": targets,
@@ -738,7 +894,7 @@ class LowLatencyStreamer:
                     })
 
                 # Broadcast high-threat alerts to WebSocket clients
-                if targets and self.frame_index % 3 == 0:
+                if targets and self.frame_index % 8 == 0:
                     for tgt in targets:
                         if tgt.get("threat_score", 0) >= 50:
                             broadcaster.broadcast_sync("event.created", tgt)
@@ -834,7 +990,7 @@ class LowLatencyStreamer:
 
 @router.get("/{camera_id}/targets", summary="Retrieve active detected targets and snapshots")
 async def get_active_targets(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Retrieve list of actively detected people and vehicles with their snapshot crops and threat scores."""
@@ -865,7 +1021,7 @@ async def get_active_targets(
 
 @router.get("/{camera_id}/telemetry", summary="Get live stream and playback telemetry")
 async def get_camera_telemetry(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Retrieve playback position, duration, and true FPS."""
@@ -934,7 +1090,7 @@ def _open_video_capture(source_str: str):
 
 @router.post("/{camera_id}/pause", summary="Pause video stream playback")
 async def pause_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Pause live frame advancement at current position."""
@@ -947,7 +1103,7 @@ async def pause_stream(
 
 @router.post("/{camera_id}/resume", summary="Resume video stream playback")
 async def resume_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Resume live frame advancement from exact paused frame."""
@@ -960,7 +1116,7 @@ async def resume_stream(
 
 @router.post("/{camera_id}/restart", summary="Restart video stream playback from frame 0")
 async def restart_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Reset stream playback to beginning."""
@@ -973,7 +1129,7 @@ async def restart_stream(
 
 @router.post("/{camera_id}/seek", summary="Seek video stream playback position")
 async def seek_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     seconds: float = Query(..., ge=0.0),
     source: Optional[str] = Query(None),
 ):
@@ -987,7 +1143,7 @@ async def seek_stream(
 
 @router.post("/{camera_id}/speed", summary="Set video stream playback speed")
 async def speed_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     speed: float = Query(1.0, ge=0.25, le=4.0),
     source: Optional[str] = Query(None),
 ):
@@ -1001,7 +1157,7 @@ async def speed_stream(
 
 @router.post("/{camera_id}/step", summary="Step forward one frame in paused stream")
 async def step_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Advance exactly one frame forward while remaining paused."""
@@ -1014,7 +1170,7 @@ async def step_stream(
 
 @router.post("/{camera_id}/stop", summary="Stop and disconnect video stream")
 async def stop_stream(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Stop stream background workers and free camera/video resources."""
@@ -1031,14 +1187,15 @@ async def stop_stream(
 
 @router.get("/{camera_id}/stream", summary="Live MJPEG video stream")
 async def stream_camera(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    request: Request,
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None, description="Direct RTSP URL or device index override"),
 ):
     """Continuous ultra-low-latency real-time MJPEG live stream of camera feed for Dashboard."""
     stream_source = source
     if not stream_source:
         try:
-            async with AsyncSessionLocal() as db:
+            async with sess_module.AsyncSessionLocal() as db:
                 cam_detail = await camera_service.get_camera_by_id(db, camera_id)
                 stream_source = cam_detail.source
         except Exception:
@@ -1060,17 +1217,36 @@ async def stream_camera(
         streamer = None
         if stream_source is not None and str(stream_source).strip():
             streamer = get_or_create_streamer(camera_id, str(stream_source))
+            if streamer and streamer.is_paused:
+                streamer.resume()
 
-        while True:
-            frame_bytes = streamer.get_latest_jpeg() if streamer else None
-            if frame_bytes is None:
-                frame_bytes = _generate_standby_frame(camera_id)
+        last_sent_bytes = None
+        last_yield_time = 0.0
+        standby_bytes = _generate_standby_frame(camera_id)
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
 
-            yield (
-                b"--frame\r\n"
-                b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
-            )
-            await asyncio.sleep(0.015)
+                frame_bytes = streamer.get_latest_jpeg() if streamer else None
+                if frame_bytes is None:
+                    frame_bytes = standby_bytes
+
+                now = time.time()
+                if frame_bytes != last_sent_bytes or (now - last_yield_time >= 0.5):
+                    last_sent_bytes = frame_bytes
+                    last_yield_time = now
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(frame_bytes)).encode("ascii") + b"\r\n\r\n"
+                        + frame_bytes + b"\r\n"
+                    )
+                await asyncio.sleep(0.033)
+        except (asyncio.CancelledError, GeneratorExit):
+            pass
+        except Exception:
+            pass
 
     return StreamingResponse(
         _frame_stream(),
@@ -1086,7 +1262,7 @@ async def stream_camera(
 
 @router.get("/{camera_id}/snapshot", summary="Instant JPEG snapshot")
 async def snapshot_camera(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     source: Optional[str] = Query(None),
 ):
     """Retrieve instant high-resolution snapshot from camera."""
@@ -1142,21 +1318,9 @@ async def snapshot_camera(
     )
 
 
-@router.get("/{camera_id}/targets", summary="Retrieve active detected targets")
-async def get_active_targets(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
-    source: Optional[str] = Query(None),
-):
-    """Retrieve the real-time list of AI-detected persons and vehicles with threat scores."""
-    st = find_streamer(camera_id, source)
-    if st:
-        return {"camera_id": camera_id, "targets": st.get_active_targets()}
-    return {"camera_id": camera_id, "targets": []}
-
-
 @router.get("/{camera_id}/health", response_model=CameraHealthSummaryResponse, summary="Get camera health summary")
 async def get_camera_health(
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     window: str = Query("15m", description="Time window for aggregation e.g. 15m, 1h, 24h"),
     db: AsyncSession = Depends(get_db),
     _auth: Optional[str] = Depends(verify_read_api_key),
@@ -1173,7 +1337,7 @@ async def get_camera_health(
 )
 async def record_camera_health(
     health_in: CameraHealthCreate,
-    camera_id: str = Path(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Path(...),
     db: AsyncSession = Depends(get_db),
     _auth: Optional[str] = Depends(verify_read_api_key),
 ):

@@ -24,8 +24,10 @@ class ThreatScorer:
         is_toward_fence: bool = False,
         is_away_from_fence: bool = False,
         is_loitering: bool = False,
+        dwell_seconds: float = 0.0,
         is_running: bool = False,
         is_sudden_acceleration: bool = False,
+        is_erratic_movement: bool = False,
         is_stealth_crawling: bool = False,
         is_fence_crossed: bool = False,
         is_group_cluster: bool = False,
@@ -57,7 +59,7 @@ class ThreatScorer:
 
         # 2. Spatial & Boundary Incursions
         if in_restricted_zone:
-            w = self.rules.get_signal_weight("restricted_zone")
+            w = self.rules.get_signal_weight("restricted_zone") or 35
             signals.append(
                 ThreatSignal(
                     name="restricted_zone",
@@ -69,7 +71,7 @@ class ThreatScorer:
             raw_score += w
 
         if is_near_fence:
-            w = self.rules.get_signal_weight("near_virtual_fence")
+            w = self.rules.get_signal_weight("near_virtual_fence") or 20
             signals.append(
                 ThreatSignal(
                     name="near_virtual_fence",
@@ -81,7 +83,7 @@ class ThreatScorer:
             raw_score += w
 
         if is_fence_crossed:
-            w = self.rules.get_signal_weight("virtual_fence_crossing") or 40
+            w = self.rules.get_signal_weight("virtual_fence_crossing") or 45
             signals.append(
                 ThreatSignal(
                     name="virtual_fence_crossing",
@@ -94,7 +96,7 @@ class ThreatScorer:
 
         # 3. Kinematics, Behavior, and Actions
         if is_toward_fence:
-            w = self.rules.get_signal_weight("toward_fence")
+            w = self.rules.get_signal_weight("toward_fence") or 20
             signals.append(
                 ThreatSignal(
                     name="toward_fence",
@@ -116,20 +118,30 @@ class ThreatScorer:
             )
             raw_score += (w if w < 0 else -w)
 
-        if is_loitering:
-            w = self.rules.get_signal_weight("loitering")
-            signals.append(
-                ThreatSignal(
-                    name="loitering",
-                    label=get_reason_label("loitering"),
-                    active=True,
-                    weight=w,
+        if is_loitering or dwell_seconds >= 12.0:
+            if in_restricted_zone or is_near_fence or (is_night and not is_away_from_fence):
+                w = self.rules.get_signal_weight("loitering") or 20
+                signals.append(
+                    ThreatSignal(
+                        name="loitering",
+                        label=f"Perimeter Loitering ({int(dwell_seconds)}s)" if dwell_seconds > 0 else get_reason_label("loitering"),
+                        active=True,
+                        weight=w,
+                    )
                 )
-            )
-            raw_score += w
+                raw_score += w
+            else:
+                signals.append(
+                    ThreatSignal(
+                        name="nominal_presence",
+                        label=f"Stationary Presence ({int(dwell_seconds)}s)" if dwell_seconds > 0 else get_reason_label("nominal_presence"),
+                        active=True,
+                        weight=0,
+                    )
+                )
 
-        if is_running or is_sudden_acceleration:
-            w = self.rules.get_signal_weight("sudden_acceleration") or 15
+        if is_sudden_acceleration:
+            w = self.rules.get_signal_weight("sudden_acceleration") or 25
             signals.append(
                 ThreatSignal(
                     name="sudden_acceleration",
@@ -139,9 +151,32 @@ class ThreatScorer:
                 )
             )
             raw_score += w
+        elif is_running:
+            w = self.rules.get_signal_weight("running") or 20
+            signals.append(
+                ThreatSignal(
+                    name="running",
+                    label=get_reason_label("running"),
+                    active=True,
+                    weight=w,
+                )
+            )
+            raw_score += w
+
+        if is_erratic_movement:
+            w = self.rules.get_signal_weight("erratic_movement") or 15
+            signals.append(
+                ThreatSignal(
+                    name="erratic_movement",
+                    label=get_reason_label("erratic_movement"),
+                    active=True,
+                    weight=w,
+                )
+            )
+            raw_score += w
 
         if is_stealth_crawling:
-            w = self.rules.get_signal_weight("stealth_crawling") or 20
+            w = self.rules.get_signal_weight("stealth_crawling") or 25
             signals.append(
                 ThreatSignal(
                     name="stealth_crawling",
@@ -166,7 +201,7 @@ class ThreatScorer:
 
         # 4. Temporal & Environmental Context
         if is_night:
-            w = self.rules.get_signal_weight("night_movement")
+            w = self.rules.get_signal_weight("night_movement") or 15
             signals.append(
                 ThreatSignal(
                     name="night_movement",
@@ -184,7 +219,7 @@ class ThreatScorer:
                 signals.append(
                     ThreatSignal(
                         name="time_to_fence_critical",
-                        label=get_reason_label("time_to_fence_critical"),
+                        label=f"Imminent Breach ({int(ttf_seconds)}s TTF)",
                         active=True,
                         weight=w,
                     )
@@ -195,7 +230,7 @@ class ThreatScorer:
                 signals.append(
                     ThreatSignal(
                         name="time_to_fence_warning",
-                        label=get_reason_label("time_to_fence_warning"),
+                        label=f"Perimeter Approach ({int(ttf_seconds)}s TTF)",
                         active=True,
                         weight=w,
                     )
@@ -204,7 +239,7 @@ class ThreatScorer:
 
         # 6. Specialist AI & Cross-Camera
         if has_cross_camera:
-            w = self.rules.get_signal_weight("cross_camera_confirmation") or 15
+            w = self.rules.get_signal_weight("cross_camera_confirmed") or self.rules.get_signal_weight("cross_camera_confirmation") or 20
             signals.append(
                 ThreatSignal(
                     name="cross_camera_confirmation",
@@ -246,6 +281,12 @@ class ThreatScorer:
         if is_stealth_crawling and (is_near_fence or in_restricted_zone):
             raw_score *= 1.30
 
+        if is_blacklisted_plate and in_restricted_zone:
+            raw_score *= 1.25
+
+        if (is_running or is_sudden_acceleration) and is_unauthorized_vehicle and in_restricted_zone:
+            raw_score *= 1.35
+
         # 8. Mitigations & Dampeners
         if is_whitelisted_patrol:
             damp = self.rules.get_signal_weight("whitelisted_patrol") or -50
@@ -268,9 +309,11 @@ class ThreatScorer:
         # Severity determination from YAML thresholds
         severity = classify_severity(clamped_score, self.rules.thresholds)
 
-        # Build explainability lists (ignoring base_detection in human list if other critical signals active)
-        active_signals = [s for s in signals if s.active and s.name != "base_detection"]
-        reasons = [s.name for s in active_signals]
+        # Build explainability lists (ignoring base_detection and nominal_presence in human list if other critical signals active)
+        active_signals = [s for s in signals if s.active]
+        reasons = [s.name for s in active_signals if s.name not in ("base_detection", "nominal_presence", "stationary_resting")]
+        if not reasons:
+            reasons = ["base_detection"]
         human_reasons = build_explanation_list(active_signals)
 
         evidence_quality = round(min(1.0, max(0.0, detection_confidence * 0.7 + tracking_confidence * 0.3)), 3)

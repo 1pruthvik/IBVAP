@@ -4,6 +4,7 @@ from apps.inference.context.schemas import (
     TrackHistoryPoint,
     DirectionState,
     MovementState,
+    MovementSpeedCategory,
     VirtualFenceConfig,
 )
 from apps.inference.context.movement import TrackHistoryManager, MovementEngine
@@ -37,7 +38,7 @@ def test_movement_engine_stationary_and_moving():
         TrackHistoryPoint(timestamp=11.0, bbox=(100, 100, 150, 200), foot_point=(125.0, 200.0)),
         TrackHistoryPoint(timestamp=12.0, bbox=(101, 100, 151, 200), foot_point=(126.0, 200.0)),
     ]
-    mov_state, dir_state, speed, is_loitering, dwell = engine.analyze_movement(stat_history)
+    mov_state, speed_cat, dir_state, speed, is_run, is_acc, is_loitering, dwell, app_vel = engine.analyze_movement(stat_history)
     assert mov_state == MovementState.STATIONARY
     assert speed < 5.0
 
@@ -47,7 +48,7 @@ def test_movement_engine_stationary_and_moving():
         TrackHistoryPoint(timestamp=11.0, bbox=(100, 120, 150, 220), foot_point=(125.0, 220.0)),
         TrackHistoryPoint(timestamp=12.0, bbox=(100, 140, 150, 240), foot_point=(125.0, 240.0)),
     ]
-    mov_state_2, _, speed_2, _, _ = engine.analyze_movement(mov_history)
+    mov_state_2, speed_cat_2, _, speed_2, _, _, _, _, _ = engine.analyze_movement(mov_history)
     assert mov_state_2 == MovementState.MOVING
     assert pytest.approx(speed_2, 0.5) == 20.0
 
@@ -66,8 +67,9 @@ def test_movement_engine_direction_toward_fence():
         TrackHistoryPoint(timestamp=2.0, bbox=(100, 200, 150, 300), foot_point=(125.0, 300.0)),
         TrackHistoryPoint(timestamp=3.0, bbox=(100, 300, 150, 400), foot_point=(125.0, 400.0)),
     ]
-    _, dir_state, _, _, _ = engine.analyze_movement(history_toward, fence=fence)
+    _, _, dir_state, _, _, _, _, _, app_vel = engine.analyze_movement(history_toward, fence=fence)
     assert dir_state == DirectionState.TOWARD_FENCE
+    assert app_vel > 0.0
 
     # History moving away from y=400 toward y=200
     history_away = [
@@ -75,8 +77,9 @@ def test_movement_engine_direction_toward_fence():
         TrackHistoryPoint(timestamp=2.0, bbox=(100, 200, 150, 300), foot_point=(125.0, 300.0)),
         TrackHistoryPoint(timestamp=3.0, bbox=(100, 100, 150, 200), foot_point=(125.0, 200.0)),
     ]
-    _, dir_away, _, _, _ = engine.analyze_movement(history_away, fence=fence)
+    _, _, dir_away, _, _, _, _, _, app_away = engine.analyze_movement(history_away, fence=fence)
     assert dir_away == DirectionState.AWAY_FROM_FENCE
+    assert app_away < 0.0
 
 
 def test_dwell_and_loitering():
@@ -88,6 +91,6 @@ def test_dwell_and_loitering():
         TrackHistoryPoint(timestamp=10.0, bbox=(102, 100, 152, 200), foot_point=(127.0, 200.0)),
         TrackHistoryPoint(timestamp=25.0, bbox=(105, 100, 155, 200), foot_point=(130.0, 200.0)),
     ]
-    _, _, _, is_loitering, dwell_seconds = engine.analyze_movement(history_loiter)
+    _, _, _, _, _, _, is_loitering, dwell_seconds, _ = engine.analyze_movement(history_loiter)
     assert is_loitering is True
     assert dwell_seconds >= 20.0

@@ -20,6 +20,15 @@ class MovementState(str, Enum):
     UNKNOWN = "unknown"
 
 
+class MovementSpeedCategory(str, Enum):
+    """Categorized movement velocity."""
+    STATIONARY = "stationary"
+    SLOW_WALK = "slow_walk"
+    NORMAL_TRANSIT = "normal_transit"
+    RUNNING_SPRINT = "running_sprint"
+    HIGH_SPEED_TRANSIT = "high_speed_transit"
+
+
 class TTFStatus(str, Enum):
     """Status of Time-To-Fence prediction."""
     ESTIMATE_AVAILABLE = "estimate_available"
@@ -77,12 +86,17 @@ class ContextAnalysisResult(BaseModel):
     
     # Night / Operational context
     is_night: bool = False
+    mean_luminance: Optional[float] = None
     
     # Movement & Trajectory context
     movement_state: MovementState = MovementState.UNKNOWN
+    speed_category: MovementSpeedCategory = MovementSpeedCategory.STATIONARY
     direction: DirectionState = DirectionState.UNKNOWN
     speed_pixels_per_sec: float = 0.0
     is_running: bool = False
+    is_sudden_acceleration: bool = False
+    is_erratic_movement: bool = False
+    approach_velocity: float = 0.0
     is_stealth_crawling: bool = False
     is_fence_crossed: bool = False
     

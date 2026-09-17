@@ -18,7 +18,7 @@ class CameraBase(BaseModel):
 
 
 class CameraCreate(CameraBase):
-    camera_id: str = Field(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$", examples=["CAM-01"])
+    camera_id: str = Field(..., max_length=100, examples=["CAM-01"])
 
 
 class CameraUpdate(BaseModel):

@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { X, Video, Radio, Check, RefreshCw, Sparkles, Camera as CameraIcon, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Video, Radio, Check, RefreshCw, Sparkles, Camera as CameraIcon, AlertCircle, Upload } from 'lucide-react';
 import { Camera } from '../../types/camera';
-import { saveCamera } from '../../services/api';
+import { saveCamera, uploadVideoFile } from '../../services/api';
 
 interface ConfigureStreamModalProps {
   isOpen: boolean;
@@ -25,6 +25,8 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
   const [fps, setFps] = useState(25);
   const [sourceType, setSourceType] = useState<'rtsp' | 'file' | 'webcam'>('rtsp');
   const [isSaving, setIsSaving] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
@@ -60,6 +62,32 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
   const handleSelectPreset = (type: 'webcam' | 'rtsp' | 'file', presetSource: string) => {
     setSourceType(type);
     setSource(presetSource);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploading(true);
+    setStatusMessage(null);
+
+    try {
+      const res = await uploadVideoFile(file);
+      if (res.success && res.source) {
+        setSource(res.source);
+        setSourceType('file');
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Uploaded Surveillance Video';
+        setName(cleanName);
+        setStatusMessage({ type: 'success', text: `Uploaded '${file.name}' successfully.` });
+      } else {
+        setStatusMessage({ type: 'error', text: res.error || 'Failed to upload video file.' });
+      }
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err?.message || 'Error uploading video.' });
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -185,7 +213,7 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 type="text"
                 value={cameraId}
                 onChange={(e) => setCameraId(e.target.value.toUpperCase())}
-                placeholder="CAM-01"
+                placeholder="Enter Camera ID"
                 required
                 className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
               />
@@ -196,7 +224,7 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="North Perimeter Gate"
+                placeholder="Enter Camera Name"
                 required
                 className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
               />
@@ -213,14 +241,40 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 {sourceType === 'webcam' ? 'Device Index (0, 1)' : sourceType === 'rtsp' ? 'rtsp://user:pass@host:554/path' : 'Local / HTTP Video Path'}
               </span>
             </div>
-            <input
-              type="text"
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-              placeholder={sourceType === 'webcam' ? '0' : 'rtsp://admin:pass@192.168.1.100:554/stream1'}
-              required
-              className="mt-1 w-full bg-slate-950 border border-cyan-500/50 rounded px-3 py-2 text-xs text-cyan-300 font-mono tracking-wide focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
-            />
+            <div className="relative flex items-center mt-1">
+              <input
+                type="text"
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                placeholder="Enter Stream URL, Video Path, or Webcam 0"
+                required
+                className="w-full bg-slate-950 border border-cyan-500/50 rounded pl-3 pr-24 py-2 text-xs text-cyan-300 font-mono tracking-wide focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
+              />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*,.mp4,.avi,.mkv,.mov,.webm,.m4v,.flv,.wmv,.ts"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => {
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                  fileInputRef.current?.click();
+                }}
+                className="absolute right-1.5 px-2.5 py-1 rounded bg-cyan-950/80 hover:bg-cyan-900 border border-cyan-500/50 text-cyan-300 hover:text-white text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50 shadow-sm"
+                title="Upload video from computer"
+              >
+                {isUploading ? (
+                  <RefreshCw className="w-3 h-3 animate-spin text-cyan-300" />
+                ) : (
+                  <Upload className="w-3 h-3 text-cyan-300" />
+                )}
+                <span>{isUploading ? 'Uploading...' : 'Upload'}</span>
+              </button>
+            </div>
           </div>
 
           {/* Location & FPS */}
@@ -231,7 +285,7 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 type="text"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder="Sector 1A - North Post"
+                placeholder="Enter Sector Location"
                 className="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-3 py-1.5 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
               />
             </div>

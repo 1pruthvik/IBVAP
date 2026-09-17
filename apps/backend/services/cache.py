@@ -19,8 +19,26 @@ class CacheService:
         self._is_connected = False
         self._logged_failure = False
         self._last_connect_attempt = 0.0
-        self._reconnect_cooldown = 15.0  # seconds between reconnect attempts when down
+        self._reconnect_cooldown = 60.0  # seconds between reconnect attempts when down
         self._local_cache: Dict[str, Any] = {}
+        self._redis_checked = False
+
+    def _is_redis_port_open(self) -> bool:
+        """Fast 20ms raw TCP socket pre-check to prevent blocking event loop."""
+        try:
+            import socket
+            from urllib.parse import urlparse
+            clean_url = settings.REDIS_URL.replace("redis://", "http://")
+            p = urlparse(clean_url)
+            host = p.hostname or "127.0.0.1"
+            port = p.port or 6379
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(0.02)
+            res = sock.connect_ex((host, port))
+            sock.close()
+            return res == 0
+        except Exception:
+            return False
 
     async def get_client(self) -> Optional[aioredis.Redis]:
         if self._redis is not None:
@@ -31,13 +49,21 @@ class CacheService:
             return None
 
         self._last_connect_attempt = now
+        # Instant socket check before initializing aioredis
+        if not self._is_redis_port_open():
+            self._is_connected = False
+            if not self._logged_failure:
+                logger.info("redis_offline_using_inmemory_cache", url=settings.REDIS_URL)
+                self._logged_failure = True
+            return None
+
         try:
             client = aioredis.from_url(
                 settings.REDIS_URL,
                 encoding="utf-8",
                 decode_responses=True,
-                socket_connect_timeout=0.5,
-                socket_timeout=0.5,
+                socket_connect_timeout=0.1,
+                socket_timeout=0.1,
             )
             await client.ping()
             self._redis = client

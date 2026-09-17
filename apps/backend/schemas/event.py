@@ -21,7 +21,7 @@ class EventCreate(BaseModel):
     )
     camera_id: str = Field(
         ...,
-        pattern=r"^CAM-[a-zA-Z0-9_-]+$",
+        max_length=100,
         examples=["CAM-04"],
         description="Camera identifier format CAM-xx"
     )

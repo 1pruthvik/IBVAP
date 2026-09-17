@@ -5,22 +5,22 @@ from apps.inference.threat.threat_engine import ThreatFusionEngine
 
 
 def test_reason_labels_mapping():
-    assert get_reason_label("restricted_zone") == "Restricted-zone entry"
-    assert get_reason_label("night_movement") == "Night movement"
-    assert get_reason_label("toward_fence") == "Movement toward virtual fence"
-    assert get_reason_label("loitering") == "Loitering detected"
-    assert get_reason_label("cross_camera_confirmation") == "Cross-camera supporting evidence"
-    assert get_reason_label("near_virtual_fence") == "Near virtual fence"
+    assert get_reason_label("restricted_zone") == "Restricted Area Incursion"
+    assert get_reason_label("night_movement") == "Low-Light / Night Operation"
+    assert get_reason_label("toward_fence") == "Approaching Perimeter Boundary"
+    assert get_reason_label("loitering") == "Prolonged Loitering / Lingering"
+    assert get_reason_label("cross_camera_confirmation") == "Cross-Camera Target Re-Identified"
+    assert get_reason_label("near_virtual_fence") == "Perimeter Fence Proximity"
 
 
 def test_build_explanation_list():
     signals = [
-        ThreatSignal(name="restricted_zone", label="Restricted-zone entry", active=True, weight=25),
-        ThreatSignal(name="night_movement", label="Night movement", active=True, weight=15),
-        ThreatSignal(name="toward_fence", label="Movement toward virtual fence", active=False, weight=20),
+        ThreatSignal(name="restricted_zone", label="Restricted Area Incursion", active=True, weight=35),
+        ThreatSignal(name="night_movement", label="Low-Light / Night Operation", active=True, weight=15),
+        ThreatSignal(name="toward_fence", label="Approaching Perimeter Boundary", active=False, weight=20),
     ]
     reasons = build_explanation_list(signals)
-    assert reasons == ["Restricted-zone entry", "Night movement"]
+    assert reasons == ["Restricted Area Incursion", "Low-Light / Night Operation"]
 
 
 def test_threat_engine_score_bounds_and_severity():
@@ -30,17 +30,17 @@ def test_threat_engine_score_bounds_and_severity():
     score, sev, reasons, _ = engine.compute_threat(object_type="person", confidence=0.9)
     assert score <= 25
     assert sev == "LOW"
-    assert len(reasons) == 0
+    assert reasons == ["base_detection"]
 
-    # 2. Person + Restricted Zone + Night -> HIGH
+    # 2. Person + Restricted Zone + Night -> MEDIUM / HIGH
     score_high, sev_high, reasons_high, _ = engine.compute_threat(
         object_type="person",
         in_restricted_zone=True,
         is_night=True,
         confidence=0.9,
     )
-    # 10 + 25 + 15 = 50 -> MEDIUM or HIGH depending on thresholds
-    assert score_high == 50
+    # 10 + 35 + 15 = 60
+    assert score_high == 60
     assert "restricted_zone" in reasons_high
     assert "night_movement" in reasons_high
 

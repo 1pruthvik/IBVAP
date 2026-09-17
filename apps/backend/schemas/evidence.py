@@ -16,7 +16,7 @@ class EvidenceQualityBreakdown(BaseModel):
 
 class EvidenceBase(BaseModel):
     event_id: str = Field(..., pattern=r"^EVT-\d+$", examples=["EVT-1024"])
-    camera_id: str = Field(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$", examples=["CAM-04"])
+    camera_id: str = Field(..., max_length=100, examples=["CAM-04"])
     quality_score: float = Field(default=0.0, ge=0.0, le=1.0)
     quality_breakdown: Optional[Dict[str, float]] = None
     is_best_evidence: bool = Field(default=False)

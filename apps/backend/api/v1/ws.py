@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 
-from apps.backend.database.session import AsyncSessionLocal
+from apps.backend.database import session as sess_module
 from apps.backend.models.event import ThreatEvent
 from apps.backend.services.broadcaster import broadcaster
 from apps.backend.core.config import settings
@@ -26,7 +26,7 @@ async def websocket_events_endpoint(websocket: WebSocket):
 
     # 1. Send initial snapshot of recent events
     try:
-        async with AsyncSessionLocal() as session:
+        async with sess_module.AsyncSessionLocal() as session:
             stmt = select(ThreatEvent).order_by(ThreatEvent.timestamp.desc()).limit(settings.WS_SNAPSHOT_LIMIT)
             res = await session.execute(stmt)
             recent_events = [

@@ -1,18 +1,20 @@
 """Unified Context Engine orchestrating spatial, temporal, and kinematic intelligence."""
 import time
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union, Any
+import numpy as np
 
 from .schemas import (
     ContextAnalysisResult,
     DirectionState,
     MovementState,
+    MovementSpeedCategory,
     TTFStatus,
 )
 from .geometry import get_bottom_center
 from .movement import TrackHistoryManager, MovementEngine
 from .zone_manager import ZoneManager
-from .night import is_night
+from .night import is_night, compute_frame_luminance
 from .time_to_fence import TimeToFenceEngine
 
 
@@ -21,13 +23,13 @@ class ContextEngine:
 
     def __init__(
         self,
-        zones_config_path: str = "configs/zones.yaml",
+        zones_config_path: Union[str, Dict[str, Any]] = "configs/zones.yaml",
         rules_config_path: str = "configs/threat_rules.yaml",
         night_start: str = "19:00",
         night_end: str = "06:00",
         history_window_seconds: float = 30.0,
         loitering_radius_px: float = 50.0,
-        min_dwell_seconds: float = 20.0,
+        min_dwell_seconds: float = 12.0,
     ):
         self.zone_manager = ZoneManager(zones_config_path)
         self.history_manager = TrackHistoryManager(max_history_seconds=history_window_seconds)
@@ -48,6 +50,7 @@ class ContextEngine:
         object_type: str = "person",
         detection_confidence: float = 1.0,
         tracking_confidence: float = 1.0,
+        frame: Optional[np.ndarray] = None,
     ) -> ContextAnalysisResult:
         """Process a single track observation and return rich contextual intelligence."""
         # Normalize timestamp
@@ -90,18 +93,31 @@ class ContextEngine:
             foot_point=foot_point,
         )
 
-        # 4. Movement, Dwell & Fence Direction
-        mov_state, dir_state, speed_px, is_loitering, dwell_sec = self.movement_engine.analyze_movement(
+        # 4. Movement, Dwell, Velocity & Fence Direction
+        (
+            mov_state,
+            speed_cat,
+            dir_state,
+            speed_px,
+            is_running,
+            is_sudden_accel,
+            is_loitering,
+            dwell_sec,
+            approach_vel,
+        ) = self.movement_engine.analyze_movement(
             history=history,
+            track_id=track_id,
             fence=closest_fence,
         )
 
-        # 5. Night / Operational Hours
+        # 5. Night / Illumination Context (Luminance + Operational Hours)
         night_active = is_night(
             timestamp_input=iso_timestamp,
+            frame=frame,
             night_start_str=self.night_start,
             night_end_str=self.night_end,
         )
+        mean_lum = compute_frame_luminance(frame) if frame is not None else None
 
         # 6. Estimated Time-To-Fence (TTF)
         ttf_sec, ttf_status = self.ttf_engine.compute_ttf(
@@ -112,14 +128,20 @@ class ContextEngine:
             movement_state=mov_state,
         )
 
-        # 7. Action & Posture Intelligence (Running, Stealth Crawling, Fence Crossing)
-        # Real running/sprint is > 110 px/sec in standard HD video (normal walking is 35-70 px/sec)
-        is_running = (speed_px >= 110.0)
+        # 7. Action & Posture Intelligence (Stealth Crawling, Fence Crossing)
         x1, y1, x2, y2 = bbox
         bw = max(1.0, float(x2 - x1))
         bh = max(1.0, float(y2 - y1))
         aspect_ratio = bw / bh
-        is_stealth = (object_type.lower() == "person" and aspect_ratio >= 1.25 and bh < 120.0)
+        # Stealth crawling: wide, low aspect ratio person actively traversing/crawling close to the ground
+        # Must be MOVING with horizontal aspect ratio >= 1.75 (laying flat on ground), NOT stationary sitting
+        is_stealth = (
+            object_type.lower() == "person"
+            and aspect_ratio >= 1.75
+            and bh < 120.0
+            and mov_state == MovementState.MOVING
+            and speed_px >= 6.0
+        )
 
         # Check virtual fence crossing on actual line segment
         fence_crossed = False
@@ -155,12 +177,16 @@ class ContextEngine:
             in_restricted_zone=in_restricted,
             zone_severity_multiplier=sev_multiplier,
             is_night=night_active,
+            mean_luminance=mean_lum,
             movement_state=mov_state,
+            speed_category=speed_cat,
             direction=dir_state,
             speed_pixels_per_sec=speed_px,
             is_running=is_running,
+            is_sudden_acceleration=is_sudden_accel,
             is_stealth_crawling=is_stealth,
             is_fence_crossed=fence_crossed,
+            approach_velocity=approach_vel,
             is_loitering=is_loitering,
             dwell_seconds=dwell_sec,
             near_fence=is_near_fence,
@@ -176,6 +202,7 @@ class ContextEngine:
         """Cleanup internal state for completed or lost tracks."""
         self.history_manager.remove_track(track_id)
         self.ttf_engine.remove_track(track_id)
+        self.movement_engine.remove_track(track_id)
 
     def clear(self):
         """Clear all active track histories and spatial states."""

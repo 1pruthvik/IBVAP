@@ -61,6 +61,7 @@ class CoreAIOrchestrator:
             timestamp=track.timestamp,
             object_type=track.object_type,
             detection_confidence=track.confidence,
+            frame=frame,
         )
 
         # 2. Conditional Cross-Camera Association (Graceful Degradation)

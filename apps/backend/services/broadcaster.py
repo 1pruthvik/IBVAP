@@ -112,8 +112,12 @@ class Broadcaster:
             if len(self.recent_events_buffer) > self.max_buffer_size:
                 self.recent_events_buffer.pop(0)
 
-        # Publish to Redis channel (if available)
-        await cache_service.publish(settings.REDIS_CHANNEL_EVENTS, raw_json)
+        # Publish to Redis channel (only if Redis is actively connected)
+        if getattr(cache_service, "_is_connected", False):
+            try:
+                await cache_service.publish(settings.REDIS_CHANNEL_EVENTS, raw_json)
+            except Exception:
+                pass
 
         # Fan-out to connected clients
         dead_clients = []
@@ -130,7 +134,6 @@ class Broadcaster:
                 # Handle bounded queue backpressure
                 if client.queue.full():
                     metrics_collector.ws_queue_overflow_total += 1
-                    logger.warning("websocket_client_queue_full_dropping_frame")
                     try:
                         client.queue.get_nowait()
                     except asyncio.QueueEmpty:
@@ -138,7 +141,6 @@ class Broadcaster:
                 await client.websocket.send_text(raw_json)
                 metrics_collector.ws_messages_sent += 1
             except Exception as e:
-                logger.warning("websocket_send_failed", error=str(e))
                 dead_clients.append(client)
 
         if clients:
@@ -175,14 +177,7 @@ class Broadcaster:
         try:
             loop = getattr(self, "loop", None)
             if loop and loop.is_running():
-                asyncio.run_coroutine_threadsafe(self.broadcast(msg_type, data), loop)
-            else:
-                try:
-                    cur_loop = asyncio.get_event_loop()
-                    if cur_loop.is_running():
-                        asyncio.run_coroutine_threadsafe(self.broadcast(msg_type, data), cur_loop)
-                except Exception:
-                    pass
+                loop.call_soon_threadsafe(asyncio.create_task, self.broadcast(msg_type, data))
         except Exception:
             pass
 

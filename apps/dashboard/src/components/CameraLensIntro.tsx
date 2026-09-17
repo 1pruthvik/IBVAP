@@ -123,9 +123,9 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
   // 1. Rims move inside and stay paused inside during connecting and connection successful display.
   // 2. Rims bloom/move back out AND dashboard simultaneously starts appearing.
   // 3. By the time rims finish moving out and lock into the static image, the dashboard is fully revealed.
-  const handleConnectSubmit = async (e?: React.FormEvent) => {
+  const handleConnectSubmit = async (e?: React.FormEvent, overrideUrl?: string) => {
     if (e) e.preventDefault();
-    const cleanUrl = streamUrl.trim();
+    const cleanUrl = (overrideUrl || streamUrl).trim();
     if (!cleanUrl) {
       setErrorMessage('Please enter a video URL, RTSP link, or select a file.');
       return;
@@ -140,9 +140,9 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
 
     try {
       const res = await onConnect(cleanUrl);
-      const isSuccess = typeof res === 'boolean' ? res : res.success;
+      const isSuccess = typeof res === 'boolean' ? res : res?.success;
       const errorMsg =
-        typeof res === 'object' && res.error
+        typeof res === 'object' && res?.error
           ? res.error
           : 'Unable to connect to stream. Please verify the URL or try webcam 0.';
 
@@ -198,6 +198,11 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
       if (res.success && res.source) {
         setStreamUrl(res.source);
         setIsUploading(false);
+        localStorage.setItem('ibvap_intro_dismissed', 'true');
+        // Automatically start connection & transition into dashboard
+        onConnect(res.source).catch(console.error);
+        setStage('COMPLETE');
+        onFinishIntro();
       } else {
         setIsUploading(false);
         setErrorMessage(res.error || 'Failed to upload video file.');
@@ -205,6 +210,11 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
     } catch (err: any) {
       setIsUploading(false);
       setErrorMessage(err?.message || 'Upload error.');
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     }
   };
 
@@ -218,11 +228,32 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center select-none overflow-hidden transition-opacity duration-800 ease-out ${
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black overflow-hidden select-none transition-opacity duration-700 ${
         isOverlayFadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       style={{ perspective: '1400px' }}
     >
+      {/* Top Bar with Brand & Direct Skip Button */}
+      <div className="absolute top-4 left-6 right-6 flex items-center justify-between z-50">
+        <div className="flex items-center space-x-2 text-white/80 font-mono text-xs tracking-widest uppercase">
+          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
+          <span>IBVAP SURVEILLANCE SYSTEM</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            localStorage.setItem('ibvap_intro_dismissed', 'true');
+            setStage('COMPLETE');
+            onFinishIntro();
+          }}
+          className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white font-mono text-xs tracking-wider transition-all duration-200 cursor-pointer hover:scale-105 flex items-center gap-1.5"
+          title="Directly Open Tactical Dashboard"
+        >
+          <span>Enter Dashboard</span>
+          <span>&rarr;</span>
+        </button>
+      </div>
+
       {/* Pitch-black background that fades synchronously as rims bloom out to reveal dashboard */}
       <div
         className={`absolute inset-0 bg-[#000000] pointer-events-none transition-opacity duration-800 ease-out ${
@@ -487,7 +518,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="video/mp4,video/avi,video/mkv,video/mov,video/webm"
+                    accept="video/*,.mp4,.avi,.mkv,.mov,.webm,.m4v,.flv,.wmv,.ts"
                     onChange={handleLocalUpload}
                     className="hidden"
                   />
@@ -498,9 +529,10 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                     disabled={isUploading}
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (fileInputRef.current) fileInputRef.current.value = '';
                       fileInputRef.current?.click();
                     }}
-                    className="h-7 px-3 rounded-full bg-white/[0.12] hover:bg-white/[0.22] text-neutral-200 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0"
+                    className="h-7 px-3 rounded-full bg-white/[0.12] hover:bg-white/[0.22] text-neutral-200 hover:text-white text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                     title="Upload video file"
                   >
                     {isUploading ? (
@@ -508,7 +540,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                     ) : (
                       <Upload className="w-3.5 h-3.5 text-neutral-200" />
                     )}
-                    <span className="text-[11px]">Upload</span>
+                    <span className="text-[11px]">{isUploading ? 'Uploading...' : 'Upload'}</span>
                   </button>
                 </div>
 

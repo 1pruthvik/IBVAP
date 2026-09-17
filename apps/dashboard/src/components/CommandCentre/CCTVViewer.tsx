@@ -115,7 +115,7 @@ export const CCTVViewer: React.FC<CCTVViewerProps> = ({
         {!streamError ? (
           <img
             key={streamKey}
-            src={`http://localhost:8000/api/v1/cameras/${activeCameraId}/stream`}
+            src={`/api/v1/cameras/${encodeURIComponent(activeCameraId)}/stream`}
             alt={`Live Feed ${activeCameraId}`}
             className="absolute inset-0 w-full h-full object-cover z-0"
             onError={() => setStreamError(true)}

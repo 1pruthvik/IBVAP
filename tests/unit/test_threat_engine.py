@@ -94,3 +94,23 @@ def test_threat_event_structure():
     assert event.threat_score >= 50
     assert event.ttf_status == "critical"
     assert len(event.reasons) > 0
+
+
+def test_person_sitting_simply_in_safe_area():
+    """Verify that a person sitting or resting in a safe/unrestricted area is NOT flagged as a threat."""
+    engine = ThreatFusionEngine()
+    score, severity, reasons, sub = engine.compute_threat(
+        object_type="person",
+        detection_confidence=0.92,
+        in_restricted_zone=False,
+        is_near_fence=False,
+        direction_toward_fence=False,
+        is_loitering=True,       # Dwell >= 12s while sitting still
+        is_stealth_crawling=False
+    )
+    # Must remain low nominal score (10 PTS) with LOW severity
+    assert score == 10
+    assert severity == "LOW"
+    assert "stealth_crawling" not in reasons
+    assert "loitering" not in reasons
+

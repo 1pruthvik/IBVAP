@@ -3,7 +3,7 @@ import re
 import uuid
 
 EVENT_ID_REGEX = re.compile(r"^EVT-\d+$")
-CAMERA_ID_REGEX = re.compile(r"^CAM-[a-zA-Z0-9_-]+$")
+CAMERA_ID_REGEX = re.compile(r"^CAM[ -_]?[a-zA-Z0-9_\- ]+$", re.IGNORECASE)
 EVIDENCE_ID_REGEX = re.compile(r"^EVD-[a-zA-Z0-9_-]+$")
 
 
@@ -13,8 +13,10 @@ def validate_event_id(event_id: str) -> bool:
 
 
 def validate_camera_id(camera_id: str) -> bool:
-    """Validate canonical format CAM-xx."""
-    return bool(CAMERA_ID_REGEX.match(camera_id))
+    """Validate canonical or flexible camera ID format (starts with CAM)."""
+    if not camera_id or not isinstance(camera_id, str):
+        return False
+    return bool(CAMERA_ID_REGEX.match(camera_id.strip()))
 
 
 def generate_event_id(seq: int) -> str:

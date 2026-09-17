@@ -5,7 +5,7 @@ import asyncio
 from typing import List, Dict, Any, Optional
 from sqlalchemy import select
 from apps.backend.core.config import settings
-from apps.backend.database.session import AsyncSessionLocal
+from apps.backend.database import session as sess_module
 from apps.backend.models.event import ThreatEvent
 from apps.backend.services.metrics import metrics_collector
 from apps.backend.core.logging import get_logger
@@ -131,7 +131,7 @@ class OutboxService:
     async def _persist_event_to_db(self, ev: Dict[str, Any]) -> bool:
         try:
             from datetime import datetime
-            factory = getattr(self, "session_factory", None) or AsyncSessionLocal
+            factory = getattr(self, "session_factory", None) or sess_module.AsyncSessionLocal
             async with factory() as session:
                 # Check for existing idempotency
                 stmt = select(ThreatEvent).where(ThreatEvent.event_id == ev["event_id"])
@@ -174,6 +174,7 @@ class OutboxService:
         """Background worker loop continuously draining outbox."""
         self._running = True
         logger.info("outbox_worker_started")
+        await asyncio.sleep(2.0)
         while self._running:
             try:
                 await self.process_outbox()

@@ -25,7 +25,7 @@ router = APIRouter()
 )
 async def upload_evidence(
     event_id: str = Form(..., pattern=r"^EVT-\d+$"),
-    camera_id: str = Form(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$"),
+    camera_id: str = Form(...),
     quality_breakdown: Optional[str] = Form(None, description="JSON string of quality metrics"),
     image: Optional[UploadFile] = File(None, description="Snapshot image artifact (JPEG/PNG)"),
     clip: Optional[UploadFile] = File(None, description="Video clip artifact (MP4)"),

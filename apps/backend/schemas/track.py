@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 class TrackBase(BaseModel):
     track_id: str = Field(..., max_length=50, examples=["P104", "V204"])
-    camera_id: str = Field(..., pattern=r"^CAM-[a-zA-Z0-9_-]+$", examples=["CAM-04"])
+    camera_id: str = Field(..., max_length=100, examples=["CAM-04"])
     object_type: str = Field(..., max_length=50, examples=["person", "vehicle"])
     confidence: float = Field(..., ge=0.0, le=1.0, examples=[0.92])
     frame_count: int = Field(default=1, ge=1)
