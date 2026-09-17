@@ -205,6 +205,13 @@ def _resolve_local_video_path(src: str) -> Optional[str]:
                 if raw_query in f.lower() or f.lower() in raw_query:
                     return os.path.abspath(os.path.join(vdir, f))
 
+    # 3. Fallback: if specific file not found, use any available video in data/videos
+    for vdir in search_dirs:
+        if os.path.isdir(vdir):
+            files = [f for f in sorted(os.listdir(vdir)) if f.lower().endswith(('.mp4', '.avi', '.mkv', '.mov', '.webm')) and not f.startswith('.')]
+            if files:
+                return os.path.abspath(os.path.join(vdir, files[0]))
+
     return None
 
 
