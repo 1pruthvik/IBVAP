@@ -1,10 +1,64 @@
 cameras:
-- camera_id: CAM-99
-  enabled: false
+- camera_id: CAM-01
+  enabled: true
   fps: 25.0
-  latitude: 31.5
-  location: North Outpost
-  longitude: 74.3
-  name: Sector 99 Perimeter
-  source: '0'
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: Sector 1 - Perimeter 4K
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
+  source_type: rtsp
+- camera_id: CAM - 02
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.51.34 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.51.34_PM.mp4
+  source_type: rtsp
+- camera_id: CAM - 03
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.50.55 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
+  source_type: rtsp
+- camera_id: CAM-02
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.51.34 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.51.34_PM.mp4
+  source_type: rtsp
+- camera_id: CAM-03
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.50.05 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.05_PM.mp4
+  source_type: rtsp
+- camera_id: CAM-04
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: Sector 4 - Perimeter
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4
+  source_type: rtsp
+- camera_id: CAM-05
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: Sector 5 - Perimeter
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
   source_type: rtsp

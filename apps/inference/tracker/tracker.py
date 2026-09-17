@@ -170,13 +170,14 @@ class ByteTrackTracker:
 
             cls_id = int(round(track.cls))
             object_type = self._id_to_class.get(cls_id, "person")
-            track_id = self._format_track_id(track.track_id, object_type)
 
             x1, y1, x2, y2 = track.xyxy
             x1_int = int(round(x1))
             y1_int = int(round(y1))
             x2_int = int(round(x2))
             y2_int = int(round(y2))
+
+            track_id = self._format_track_id(track.track_id, object_type)
 
             # Guard against edge-case zero/negative dimensions
             if x2_int <= x1_int:
@@ -228,6 +229,18 @@ class SimpleTrackState:
         updated_tracks: List[TrackObject] = []
         vehicle_set = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
 
+        def _classes_compatible(trk_class: str, trk_bbox: Tuple[int, int, int, int], det_class: str, iou: float = 0.0) -> bool:
+            if trk_class == det_class:
+                return True
+            is_c_veh = det_class in vehicle_set
+            is_t_veh = trk_class in vehicle_set
+            if is_c_veh and is_t_veh:
+                return True
+            # Allow track class transition if spatial overlap is high (same physical object across frames)
+            if iou >= 0.35:
+                return True
+            return False
+
         # Partition detections into High-Confidence (spawn & match) and Low-Confidence (recovery only)
         high_dets: List[Tuple[int, DetectionResult]] = []
         low_dets: List[Tuple[int, DetectionResult]] = []
@@ -252,12 +265,10 @@ class SimpleTrackState:
             for orig_idx, det in high_dets:
                 if orig_idx in matched_det_indices:
                     continue
-                is_c_veh = det.class_name in vehicle_set
-                is_t_veh = tdata["class_name"] in vehicle_set
-                if det.class_name != tdata["class_name"] and not (is_c_veh and is_t_veh):
+                iou = self._calculate_iou(t_bbox, det.bbox)
+                if not _classes_compatible(tdata["class_name"], t_bbox, det.class_name, iou):
                     continue
 
-                iou = self._calculate_iou(t_bbox, det.bbox)
                 if iou > best_iou:
                     best_iou = iou
                     best_didx = orig_idx
@@ -275,10 +286,37 @@ class SimpleTrackState:
                 tdata["hit_count"] = tdata.get("hit_count", 1) + 1
                 tdata["last_timestamp"] = timestamp_str
 
+                # Decayed class consensus:
+                # Dampen older votes by 0.88 per frame so current confident detections win quickly
+                scores = tdata.setdefault("class_scores", {})
+                for k in list(scores.keys()):
+                    scores[k] *= 0.88
+                scores[best_det.class_name] = scores.get(best_det.class_name, 0.0) + float(best_det.confidence)
+
+                # Winning class is simply the highest accumulated decayed confidence score
+                winning_class = max(scores, key=scores.get)
+                tdata["class_name"] = winning_class
+
+                # Synchronize track ID prefix with winning class (P for person, V for vehicle)
+                active_id = track_id
+                is_win_veh = winning_class in vehicle_set
+                if is_win_veh and track_id.startswith("P"):
+                    new_tid = f"V{track_id[1:]}"
+                    self.active_tracks[new_tid] = tdata
+                    del self.active_tracks[track_id]
+                    matched_track_ids.add(new_tid)
+                    active_id = new_tid
+                elif not is_win_veh and track_id.startswith("V"):
+                    new_tid = f"P{track_id[1:]}"
+                    self.active_tracks[new_tid] = tdata
+                    del self.active_tracks[track_id]
+                    matched_track_ids.add(new_tid)
+                    active_id = new_tid
+
                 if tdata["hit_count"] >= self.min_hits:
                     updated_tracks.append(
                         TrackObject(
-                            track_id=track_id,
+                            track_id=active_id,
                             object_type=tdata["class_name"],
                             bbox=new_bbox,
                             confidence=best_det.confidence,
@@ -301,12 +339,10 @@ class SimpleTrackState:
             for orig_idx, det in low_dets:
                 if orig_idx in matched_det_indices:
                     continue
-                is_c_veh = det.class_name in vehicle_set
-                is_t_veh = tdata["class_name"] in vehicle_set
-                if det.class_name != tdata["class_name"] and not (is_c_veh and is_t_veh):
+                iou = self._calculate_iou(t_bbox, det.bbox)
+                if not _classes_compatible(tdata["class_name"], t_bbox, det.class_name, iou):
                     continue
 
-                iou = self._calculate_iou(t_bbox, det.bbox)
                 if iou > best_iou:
                     best_iou = iou
                     best_didx = orig_idx
@@ -322,10 +358,34 @@ class SimpleTrackState:
                 tdata["hit_count"] = tdata.get("hit_count", 1) + 1
                 tdata["last_timestamp"] = timestamp_str
 
+                # Decayed class consensus
+                scores = tdata.setdefault("class_scores", {})
+                for k in list(scores.keys()):
+                    scores[k] *= 0.88
+                scores[best_det.class_name] = scores.get(best_det.class_name, 0.0) + float(best_det.confidence)
+
+                winning_class = max(scores, key=scores.get)
+                tdata["class_name"] = winning_class
+
+                active_id = track_id
+                is_win_veh = winning_class in vehicle_set
+                if is_win_veh and track_id.startswith("P"):
+                    new_tid = f"V{track_id[1:]}"
+                    self.active_tracks[new_tid] = tdata
+                    del self.active_tracks[track_id]
+                    matched_track_ids.add(new_tid)
+                    active_id = new_tid
+                elif not is_win_veh and track_id.startswith("V"):
+                    new_tid = f"P{track_id[1:]}"
+                    self.active_tracks[new_tid] = tdata
+                    del self.active_tracks[track_id]
+                    matched_track_ids.add(new_tid)
+                    active_id = new_tid
+
                 if tdata["hit_count"] >= self.min_hits:
                     updated_tracks.append(
                         TrackObject(
-                            track_id=track_id,
+                            track_id=active_id,
                             object_type=tdata["class_name"],
                             bbox=new_bbox,
                             confidence=best_det.confidence,
@@ -347,22 +407,29 @@ class SimpleTrackState:
                 if any(self._calculate_iou(det.bbox, t["bbox"]) > 0.20 for t in self.active_tracks.values()):
                     continue
 
-                prefix = "P" if det.class_name == "person" else "V"
+                dw = max(1, det.bbox[2] - det.bbox[0])
+                dh = max(1, det.bbox[3] - det.bbox[1])
+                d_asp = float(dw) / float(dh)
+                d_area = dw * dh
+
+                spawn_class = det.class_name
+                prefix = "P" if spawn_class == "person" else ("V" if spawn_class in vehicle_set else spawn_class[0].upper())
                 new_id = f"{prefix}{self._next_id}"
                 self._next_id += 1
                 self.active_tracks[new_id] = {
                     "bbox": det.bbox,
-                    "class_name": det.class_name,
+                    "class_name": spawn_class,
                     "confidence": det.confidence,
                     "lost_frames": 0,
                     "hit_count": 1,
                     "last_timestamp": timestamp_str,
+                    "class_scores": {spawn_class: float(det.confidence)},
                 }
                 if self.min_hits <= 1:
                     updated_tracks.append(
                         TrackObject(
                             track_id=new_id,
-                            object_type=det.class_name,
+                            object_type=spawn_class,
                             bbox=det.bbox,
                             confidence=det.confidence,
                             camera_id=camera_id,
@@ -487,31 +554,51 @@ class SimpleTrackState:
         if len(tracks) <= 1:
             return tracks
 
-        # Sort descending by confidence and area
+        vehicle_classes = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
+
+        # Sort: prioritize vehicles first, then confidence and area
         sorted_tracks = sorted(
             tracks,
-            key=lambda t: (t.confidence, (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1])),
+            key=lambda t: (
+                1.0 if t.object_type in vehicle_classes else 0.0,
+                t.confidence,
+                (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1]),
+            ),
             reverse=True,
         )
         kept: List[TrackObject] = []
         for cand in sorted_tracks:
             cx1, cy1, cx2, cy2 = cand.bbox
-            c_area = max(1, (cx2 - cx1) * (cy2 - cy1))
+            cw = max(1, cx2 - cx1)
+            ch = max(1, cy2 - cy1)
+            c_area = cw * ch
             is_redundant = False
 
             for k in kept:
                 kx1, ky1, kx2, ky2 = k.bbox
-                k_area = max(1, (kx2 - kx1) * (ky2 - ky1))
+                kw = max(1, kx2 - kx1)
+                kh = max(1, ky2 - ky1)
+                k_area = kw * kh
 
-                ix1, iy1 = max(cx1, kx1), max(cy1, ky1)
-                ix2, iy2 = min(cx2, kx2), min(cy2, ky2)
-                iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+                ix1 = max(cx1, kx1)
+                iy1 = max(cy1, ky1)
+                ix2 = min(cx2, kx2)
+                iy2 = min(cy2, ky2)
+                iw = max(0, ix2 - ix1)
+                ih = max(0, iy2 - iy1)
                 i_area = iw * ih
 
                 if i_area > 0:
                     iou = i_area / (c_area + k_area - i_area)
-                    overlap_ratio = i_area / min(c_area, k_area)
-                    if iou > 0.35 or overlap_ratio > 0.60:
+                    overlap_ratio_c = i_area / c_area
+                    overlap_ratio_min = i_area / min(c_area, k_area)
+
+                    # Suppress phantom person overlapping an already kept vehicle
+                    if cand.object_type == "person" and k.object_type in vehicle_classes and overlap_ratio_c > 0.40:
+                        is_redundant = True
+                        break
+
+                    if iou > 0.35 or overlap_ratio_min > 0.60:
                         is_redundant = True
                         break
 
@@ -539,6 +626,7 @@ class SimpleTrackState:
         """Return currently visible track objects strictly anchored to detected positions."""
         tracks = []
         now_str = datetime.now(timezone.utc).isoformat()
+        vehicle_set = {"car", "truck", "bus", "motorcycle", "vehicle", "bicycle"}
         for track_id, tdata in list(self.active_tracks.items()):
             # Only render tracks actively confirmed and within allowable lost threshold
             if tdata.get("lost_frames", 0) <= 2 and tdata.get("hit_count", 1) >= self.min_hits:

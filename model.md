@@ -155,11 +155,19 @@ IBVAP/
 - **Graceful Multi-Stream Handling**: Async MJPEG generator (`_frame_stream`) cleanly catches `asyncio.CancelledError` and `GeneratorExit` upon layout changes or client disconnects.
 
 ### 3.2. Primary Object Detection & Tracking (`apps/inference/detector/`, `apps/inference/tracker/`)
-- **Detector (`detector.py`)**: Runs ONNX Runtime (CPU/CUDA) on `models/yolov8n.onnx` with NMS and confidence thresholding.
-- **Tracker (`tracker.py`)**: Implements ByteTrack association using Kalman state prediction and IoU matching.
+- **Detector (`detector.py`)**: Runs ONNX Runtime (CPU/CUDA) or Ultralytics PyTorch on `models/yolov8n.onnx` with NMS and confidence thresholding.
+- **Tracker (`tracker.py`)**: Implements ByteTrack 2-stage association with Lucas-Kanade optical flow pixel tracking and static deadzones.
 - **Ground-Contact Calculation**: For all spatial analysis, uses the bottom-center coordinate:
   $$\text{Ground Point} = \left(\frac{x_1 + x_2}{2}, y_2\right)$$
-- **Track State Formatting**: Generates deterministic prefixed track IDs: `P-xxx` (Person), `V-xxx` (Vehicle), `O-xxx` (Other).
+- **Track State Formatting**: Generates deterministic prefixed track IDs: `P` prefix (Person e.g. `P101`), `V` prefix (Vehicle e.g. `V100`).
+- **Vehicle vs. Pedestrian Neural Disambiguation & Decayed Consensus Architecture**:
+  - **Neural Score Disambiguation (`detector.py`)**: Surveillance cameras often observe people seated behind desks or checkout counters, crouching, or viewed from high-ceiling CCTV angles where bounding-box width naturally exceeds height ($w / h \ge 0.88$). Raw aspect-ratio heuristics incorrectly forced these people into vehicles. Under the neural disambiguation architecture, real humans produce zero vehicle activation (`best_veh_score == 0.000`) and strictly remain `person`. A detection is only disambiguated to a vehicle if YOLO itself produced a strong competing vehicle neural score (`best_veh_score >= 0.20` and `best_veh_score >= max_score * 0.65`).
+  - **Nested Phantom Person Suppression**: Suppresses spurious `person` bounding boxes overlapping $>40\%$ with an already detected genuine vehicle.
+  - **Decayed Consensus Tracking (`SimpleTrackState` in `tracker.py`)**:
+    - **Cross-Class Spatial Association**: When bounding box spatial overlap is high ($\text{IoU} \ge 0.35$), tracks allow cross-class association to seamlessly follow physical objects across frames.
+    - **Decayed Class Consensus**: Tracks maintain exponentially decayed class confidence scores (`scores[k] *= 0.88` per frame). Incoming confident detections rapidly accumulate, allowing genuine vehicles that initially spawned with weak tentative person scores (e.g. parked motorcycles) to smoothly converge to their true vehicle identity.
+    - **Dynamic Track ID Synchronization**: Track ID prefixes dynamically synchronize with the winning class (`P` for person e.g. `P100`, `V` for vehicle e.g. `V100`). Seated shop people maintain pure person scores and remain `P... PERSON` perpetually, while vehicles converge to `V... MOTORCYCLE / CAR`.
+  - **Direct Overlay Integrity**: Tactical overlays render the tracker's validated object type and track ID directly without artificial aspect-ratio overrides, ensuring zero false-positive vehicle detections in retail and indoor environments.
 
 ### 3.3. Spatial & Kinematic Context Engine (`apps/inference/context/`)
 - **Zone Polygon Containment (`geometry.py`)**: Uses ray-casting algorithm to test whether the target's ground contact point is inside polygon zones defined in `configs/zones.yaml`.
@@ -288,3 +296,4 @@ When continuing work or modifying any part of this codebase:
 7. **RFC-Compliant MJPEG Streaming**: Every multipart JPEG frame in `_frame_stream` must include the `Content-Length` header and a periodic heartbeat refresh (<=0.5s) to ensure Chrome/Chromium image parsers don't drop or time out the continuous stream.
 8. **Client CORS & Lifecycle Management**: Streaming `<img>` elements must avoid `crossOrigin="anonymous"` when rendered over same-origin Vite proxies to prevent Chromium strict CORS stream abortion. Dashboard connection state defaults to `connected=true` with instant local/backend camera synchronization and video preset selectors.
 9. **Synchronous Documentation Update**: Any changes to schemas, APIs, threat weights, or file structures must be updated in this file (`model.md`) in the same turn.
+10. **Re-entrant Streamer Pool Locks & Non-Blocking Uploads**: `_streamer_pool_lock` in `apps/backend/api/v1/cameras.py` MUST be instantiated as `threading.RLock()` to prevent self-deadlocks when nested functions (e.g. `find_streamer` invoking `get_or_create_streamer`) execute on the same thread. File uploads to `/api/v1/cameras/upload` MUST offload disk writing to `asyncio.to_thread` using buffered `shutil.copyfileobj` with automatic Windows handle-lock fallbacks to prevent event-loop stalls.

@@ -198,6 +198,8 @@ class ObjectDetector:
         confs_list: List[float] = []
         classes_list: List[str] = []
 
+        vehicle_indices = [1, 2, 3, 5, 7]  # bicycle, car, motorcycle, bus, truck
+
         for row in out:
             classes_scores = row[4:]
             max_idx = int(np.argmax(classes_scores))
@@ -205,10 +207,17 @@ class ObjectDetector:
 
             if max_idx < len(COCO_CLASSES):
                 cls_name = COCO_CLASSES[max_idx]
-                if cls_name in self.TARGET_CLASSES:
+
+                # Extract best vehicle candidate score
+                best_veh_idx = max(vehicle_indices, key=lambda vi: classes_scores[vi])
+                best_veh_score = float(classes_scores[best_veh_idx])
+                best_veh_name = COCO_CLASSES[best_veh_idx]
+
+                if cls_name in self.TARGET_CLASSES or best_veh_score >= 0.15:
                     # Capture candidates down to 0.18 for 2-stage ByteTrack tracking
+                    effective_score = max(max_score, best_veh_score)
                     min_conf = 0.18
-                    if max_score >= min_conf:
+                    if effective_score >= min_conf:
                         cx, cy, bw, bh = row[0], row[1], row[2], row[3]
                         # Map from letterboxed canvas coordinates back to original frame coordinates
                         orig_cx = (cx - dx) / scale
@@ -227,15 +236,25 @@ class ObjectDetector:
                         bw_scaled = max(1, min(w - x1, bw_scaled))
                         bh_scaled = max(1, min(h - y1, bh_scaled))
 
-                        # Sanity checks:
-                        # 1. Eliminate small false vehicle boxes floating in the upper sky (top 15% of frame)
+                        aspect_ratio = float(bw_scaled) / float(bh_scaled) if bh_scaled > 0 else 1.0
+                        area = bw_scaled * bh_scaled
+
+                        # Sanity check 1: Eliminate false vehicle boxes floating in upper sky
                         if y1 < int(h * 0.12) and (y1 + bh_scaled) < int(h * 0.32) and cls_name in {"car", "truck", "bus", "vehicle"}:
                             continue
-                        # 2. Person bounding box aspect ratio: persons are vertical (height >= width * 0.8)
-                        if cls_name == "person" and bw_scaled > bh_scaled * 1.5:
+
+                        # Sanity check 2: Minimum sensible dimensions
+                        if bw_scaled < 14 or bh_scaled < 14 or area < 250:
                             continue
-                        # 3. Minimum sensible bounding box dimensions
-                        if bw_scaled < 14 or bh_scaled < 14 or (bw_scaled * bh_scaled) < 250:
+
+                        # Smart neural score disambiguation:
+                        # Real humans (standing, seated behind counters, crouching) have best_veh_score == 0.000.
+                        # Only reclassify to a vehicle if YOLO itself produced a competing vehicle neural score
+                        # (best_veh_score >= 0.20 AND best_veh_score >= max_score * 0.65).
+                        if cls_name == "person" and best_veh_score >= 0.20 and best_veh_score >= max_score * 0.65:
+                            cls_name = best_veh_name
+                            max_score = max(max_score * 0.9, best_veh_score)
+                        elif cls_name in {"car", "truck", "bus", "motorcycle", "bicycle"} and best_veh_score < 0.20:
                             continue
 
                         boxes_list.append([x1, y1, bw_scaled, bh_scaled])
@@ -286,6 +305,9 @@ class ObjectDetector:
                     ry1 = int(by / scale_factor)
                     rx2 = min(w, int((bx + bw) / scale_factor))
                     ry2 = min(h, int((by + bh) / scale_factor))
+                    rw = max(1, rx2 - rx1)
+                    if float(rw) / float(rh) >= 3.5:
+                        continue
                     detections.append(
                         DetectionResult(
                             class_name="person",
@@ -342,6 +364,11 @@ class ObjectDetector:
                     is_veh_c = candidate.class_name in vehicle_classes
                     is_veh_k = k.class_name in vehicle_classes
 
+                    # If candidate is a false person phantom detection overlapping a vehicle
+                    if candidate.class_name == "person" and is_veh_k and overlap_ratio > 0.50:
+                        is_redundant = True
+                        break
+
                     # If candidate is inside a larger vehicle box or duplicate box
                     if (is_veh_c and is_veh_k and overlap_ratio > 0.65) or iou > 0.65 or (candidate.class_name == k.class_name and overlap_ratio > 0.80):
                         is_redundant = True
@@ -389,6 +416,7 @@ class ObjectDetector:
 
                             x1, y1, x2, y2 = map(int, box.xyxy[0])
                             confidence = float(box.conf[0])
+
 
                             raw_detections.append(
                                 DetectionResult(

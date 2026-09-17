@@ -35,7 +35,7 @@ from apps.backend.services.broadcaster import broadcaster
 router = APIRouter()
 
 _streamer_pool: dict = {}
-_streamer_pool_lock = threading.Lock()
+_streamer_pool_lock = threading.RLock()
 
 
 def _generate_standby_frame(camera_id: str, message: str = "STREAM CONNECTING...") -> bytes:
@@ -77,44 +77,45 @@ async def upload_video(file: UploadFile = File(...)):
                 
     dest_path = os.path.join(dest_dir, clean_name)
         
-    # 2. Write file safely with non-blocking async chunks and Windows lock fallback
-    written = False
-    for attempt in range(5):
+    # 2. Write file safely off-thread with non-blocking shutil.copyfileobj & Windows lock fallback
+    def _save_uploaded_file(primary_path: str) -> str:
+        for attempt in range(5):
+            target = primary_path if attempt == 0 else os.path.join(dest_dir, f"{base_name}_{int(time.time())}_{attempt}{ext}")
+            try:
+                file.file.seek(0)
+                with open(target, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                return target
+            except (PermissionError, OSError):
+                time.sleep(0.05)
+            except Exception as e:
+                logger.warning(f"Upload write attempt {attempt} failed: {e}")
+                time.sleep(0.05)
+
+        # Fallback with unique PID + timestamp
+        fallback_target = os.path.join(dest_dir, f"{base_name}_{int(time.time())}_{os.getpid()}{ext}")
+        file.file.seek(0)
+        with open(fallback_target, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        return fallback_target
+
+    final_path = await asyncio.to_thread(_save_uploaded_file, dest_path)
+    final_name = os.path.basename(final_path)
+
+    # Mirror to relative data/videos if cwd differs from repo_root
+    cwd_dest = os.path.join("data", "videos", final_name)
+    if os.path.abspath(cwd_dest) != os.path.abspath(final_path):
         try:
-            await file.seek(0)
-            with open(dest_path, "wb") as buffer:
-                while True:
-                    chunk = await file.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    buffer.write(chunk)
-            written = True
-            break
-        except PermissionError:
-            clean_name = f"{base_name}_{int(time.time())}_{attempt}{ext}"
-            dest_path = os.path.join(dest_dir, clean_name)
-            await asyncio.sleep(0.05)
-        except Exception as e:
-            logger.warning(f"Upload write attempt {attempt} failed: {e}")
-            await asyncio.sleep(0.05)
-            
-    if not written:
-        clean_name = f"{base_name}_{int(time.time())}_{os.getpid()}{ext}"
-        dest_path = os.path.join(dest_dir, clean_name)
-        await file.seek(0)
-        with open(dest_path, "wb") as buffer:
-            while True:
-                chunk = await file.read(1024 * 1024)
-                if not chunk:
-                    break
-                buffer.write(chunk)
+            shutil.copy2(final_path, cwd_dest)
+        except Exception:
+            pass
         
-    source_url = f"data/videos/{clean_name}".replace("\\", "/")
+    source_url = f"data/videos/{final_name}".replace("\\", "/")
     return {
         "success": True,
         "source": source_url,
-        "filename": clean_name,
-        "message": f"Successfully uploaded '{clean_name}'. Ready for surveillance playback."
+        "filename": final_name,
+        "message": f"Successfully uploaded '{final_name}'. Ready for surveillance playback."
     }
 
 
@@ -357,18 +358,14 @@ def find_streamer(camera_id: str, source_str: Optional[str] = None) -> Optional[
     cam = str(camera_id).strip()
     clean = str(source_str).strip() if source_str else ""
     with _streamer_pool_lock:
-        if clean:
-            if cam in _streamer_pool and _streamer_pool[cam].running and _streamer_pool[cam].source == clean:
+        if cam in _streamer_pool and _streamer_pool[cam].running:
+            if not clean or _streamer_pool[cam].source == clean:
                 return _streamer_pool[cam]
+        if clean:
             if clean in _streamer_pool and _streamer_pool[clean].running:
                 return _streamer_pool[clean]
             # Streamer for cam has different source, create/switch to requested source
             return get_or_create_streamer(cam, clean)
-        if cam in _streamer_pool and _streamer_pool[cam].running:
-            return _streamer_pool[cam]
-        for st in _streamer_pool.values():
-            if st.running:
-                return st
         return None
 
 
@@ -571,10 +568,15 @@ class LowLatencyStreamer:
         # 2. Process each track and draw dynamic green / red bounding boxes
         for trk in tracks:
             try:
+                x1, y1, x2, y2 = trk.bbox
+                tw = max(1, x2 - x1)
+                th = max(1, y2 - y1)
+                asp = float(tw) / float(th)
+                area = tw * th
+
                 evt = self.orchestrator.process_track(trk, frame=frame)
                 score = int(evt.threat_score)
                 is_elevated = (score >= 50)
-                x1, y1, x2, y2 = trk.bbox
                 x1 = max(0, min(w_f - 1, x1))
                 y1 = max(0, min(h_f - 1, y1))
                 x2 = max(x1 + 1, min(w_f, x2))
@@ -1193,6 +1195,11 @@ async def stream_camera(
 ):
     """Continuous ultra-low-latency real-time MJPEG live stream of camera feed for Dashboard."""
     stream_source = source
+    if not stream_source:
+        with _streamer_pool_lock:
+            if camera_id in _streamer_pool and _streamer_pool[camera_id].source:
+                stream_source = _streamer_pool[camera_id].source
+
     if not stream_source:
         try:
             async with sess_module.AsyncSessionLocal() as db:

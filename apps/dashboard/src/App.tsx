@@ -113,13 +113,13 @@ export const App: React.FC = () => {
     return localStorage.getItem('ibvap_intro_dismissed') !== 'true';
   });
 
-  // Camera list state (persisted in localStorage, guaranteeing all 4 default cameras)
+  // Camera list state (persisted in localStorage)
   const [cameras, setCameras] = useState<CameraItem[]>(() => {
     try {
       const saved = localStorage.getItem('ibvap_cameras_list');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 4) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch (e) {}
     return DEFAULT_CAMERAS;
