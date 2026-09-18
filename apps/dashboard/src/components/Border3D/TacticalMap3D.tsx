@@ -6,6 +6,7 @@ import {
   Trash2,
   AlertTriangle,
   Camera as CameraIcon,
+  Tag,
 } from 'lucide-react';
 import { DetectedTarget, CameraItem } from '../../App';
 
@@ -48,6 +49,167 @@ interface TargetKinematicState {
   targetData: DetectedTarget;
 }
 
+// Fallback-safe rounded rectangle drawing
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+  } else {
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+  }
+}
+
+// High-resolution Canvas Billboard Sprite for Camera Tower Names & Status
+function createCameraLabelSprite(
+  camId: string,
+  camName: string,
+  isActive: boolean,
+  colorHex: number
+): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 140;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.Sprite();
+
+  const hexStr = '#' + colorHex.toString(16).padStart(6, '0');
+
+  // Clear background
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  const padX = 14;
+  const padY = 10;
+  const cardW = canvas.width - padX * 2;
+  const cardH = 96;
+  const radius = 22;
+
+  // Background gradient: Glass surveillance card
+  const grad = ctx.createLinearGradient(padX, padY, padX, padY + cardH);
+  if (isActive) {
+    grad.addColorStop(0, 'rgba(15, 23, 42, 0.96)');
+    grad.addColorStop(1, 'rgba(2, 6, 23, 0.96)');
+  } else {
+    grad.addColorStop(0, 'rgba(17, 24, 39, 0.88)');
+    grad.addColorStop(1, 'rgba(3, 7, 18, 0.90)');
+  }
+
+  // Draw rounded card
+  ctx.beginPath();
+  drawRoundRect(ctx, padX, padY, cardW, cardH, radius);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Subtle glossy specular top highlight
+  ctx.beginPath();
+  drawRoundRect(ctx, padX + 2, padY + 2, cardW - 4, 18, radius);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fill();
+
+  // Tactical Border
+  ctx.beginPath();
+  drawRoundRect(ctx, padX, padY, cardW, cardH, radius);
+  ctx.lineWidth = isActive ? 3.5 : 2.0;
+  ctx.strokeStyle = isActive ? '#38bdf8' : (hexStr + 'cc');
+  ctx.stroke();
+
+  // Indicator Dot
+  const dotX = padX + 32;
+  const dotY = padY + 32;
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 9, 0, Math.PI * 2);
+  ctx.fillStyle = isActive ? '#38bdf8' : hexStr;
+  if (isActive) {
+    ctx.shadowColor = '#38bdf8';
+    ctx.shadowBlur = 14;
+  }
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Inner white pupil for dot
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 3.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  // Camera ID (Top Row)
+  ctx.font = 'bold 30px "JetBrains Mono", Consolas, monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(camId, dotX + 22, dotY - 1);
+
+  // Status badge on top right of card
+  if (isActive) {
+    ctx.font = 'bold 17px "JetBrains Mono", monospace, sans-serif';
+    ctx.fillStyle = '#38bdf8';
+    ctx.textAlign = 'right';
+    ctx.fillText('LIVE STREAM', padX + cardW - 24, dotY - 1);
+  } else {
+    ctx.font = 'bold 15px "JetBrains Mono", monospace, sans-serif';
+    ctx.fillStyle = '#64748b';
+    ctx.textAlign = 'right';
+    ctx.fillText('ONLINE', padX + cardW - 24, dotY - 1);
+  }
+
+  // Camera Name (Bottom Row)
+  ctx.textAlign = 'left';
+  ctx.font = '22px Inter, system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = isActive ? '#e2e8f0' : '#94a3b8';
+  let displayName = camName || camId;
+  displayName = displayName.replace(/\.[a-zA-Z0-9]{2,4}$/, '');
+  if (displayName.length > 28) {
+    displayName = displayName.substring(0, 26) + '...';
+  }
+  ctx.fillText(displayName, dotX - 8, padY + 68);
+
+  // Pointer needle / downward triangle
+  const tipX = canvas.width / 2;
+  const tipY = padY + cardH + 18;
+  ctx.beginPath();
+  ctx.moveTo(tipX - 14, padY + cardH);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(tipX + 14, padY + cardH);
+  ctx.closePath();
+  ctx.fillStyle = isActive ? '#38bdf8' : (hexStr + 'ee');
+  ctx.fill();
+
+  // Texture & Sprite
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+
+  const spriteMat = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+
+  const sprite = new THREE.Sprite(spriteMat);
+  const spriteHeight = isActive ? 2.8 : 2.4;
+  const spriteWidth = spriteHeight * (canvas.width / canvas.height);
+  sprite.scale.set(spriteWidth, spriteHeight, 1.0);
+  sprite.center.set(0.5, 0.0); // Anchor at needle tip
+  sprite.userData = { isCamera: true, cameraId: camId, cameraName: camName };
+
+  return sprite;
+}
+
 export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   targets,
   cameras,
@@ -78,6 +240,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const [selectedFenceId, setSelectedFenceId] = useState<string | null>(null);
   const [isHoveringFence, setIsHoveringFence] = useState<boolean>(false);
   const [viewPreset, setViewPreset] = useState<'3d' | '2d'>('3d');
+  const [showCameraLabels, setShowCameraLabels] = useState<boolean>(true);
 
   const [fences, setFences] = useState<VirtualFence[]>([]);
 
@@ -610,6 +773,19 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   // Dynamically Render All Registered Cameras & Inferred Coverage Footprints on the Unified 3D Map
   useEffect(() => {
     if (!sceneRef.current) return;
+    cameraRigGroup.current.traverse((child) => {
+      if (child instanceof THREE.Sprite) {
+        child.material.map?.dispose();
+        child.material.dispose();
+      } else if (child instanceof THREE.Mesh) {
+        child.geometry?.dispose();
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose());
+        } else {
+          child.material?.dispose();
+        }
+      }
+    });
     cameraRigGroup.current.clear();
 
     const cameraList = cameras && cameras.length > 0 ? cameras : [
@@ -797,8 +973,15 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       const dotMesh = new THREE.Mesh(dotGeo, dotMat);
       dotMesh.position.set(camOrigin.x, 11.8, camOrigin.z);
       cameraRigGroup.current.add(dotMesh);
+
+      // 3. Crisp 3D Camera Name & Live Status Billboard Label
+      if (showCameraLabels) {
+        const labelSprite = createCameraLabelSprite(cam.id, cam.name, isCurrentActive, theme.color);
+        labelSprite.position.set(camOrigin.x, 12.1, camOrigin.z);
+        cameraRigGroup.current.add(labelSprite);
+      }
     });
-  }, [cameras, activeCameraId]);
+  }, [cameras, activeCameraId, showCameraLabels]);
 
   // Render & Update Virtual Fences in 3D Scene
   useEffect(() => {
@@ -1210,6 +1393,21 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
             </span>
           </button>
         </div>
+
+        {/* Camera Names Label Toggle Button */}
+        <button
+          type="button"
+          onClick={() => setShowCameraLabels((prev) => !prev)}
+          className={`h-9 px-3.5 rounded-full text-xs font-medium transition-all duration-300 cursor-pointer flex items-center space-x-1.5 select-none ${
+            showCameraLabels
+              ? 'bg-transparent border border-sky-400/60 shadow-[0_4px_16px_rgba(14,165,233,0.3),inset_0_1.5px_2px_rgba(255,255,255,0.25)] text-sky-300'
+              : 'text-neutral-400 hover:text-white hover:bg-white/[0.06]'
+          }`}
+          title={showCameraLabels ? 'Hide camera name labels' : 'Show camera name labels'}
+        >
+          <Tag className="w-3.5 h-3.5" />
+          <span>Labels</span>
+        </button>
 
         {/* Draw Fence Button (Lens appears when active) */}
         <button
