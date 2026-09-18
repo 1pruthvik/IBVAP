@@ -5,8 +5,8 @@ cameras:
   latitude: 31.1048
   location: ''
   longitude: 77.1734
-  name: WhatsApp Video 2026-09-17 at 21.26.31
-  source: data/videos/853889-hd_1920_1080_25fps.mp4
+  name: WhatsApp Video 2026-09-16 at 6.38.16 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4
   source_type: rtsp
 - camera_id: CAM - 02
   enabled: true
@@ -32,8 +32,8 @@ cameras:
   latitude: 31.1048
   location: ''
   longitude: 77.1734
-  name: WhatsApp Video 2026-09-16 at 6.50.55 PM
-  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
+  name: WhatsApp Video 2026-09-16 at 6.50.05 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.05_PM.mp4
   source_type: rtsp
 - camera_id: CAM-03
   enabled: true
@@ -41,8 +41,8 @@ cameras:
   latitude: 31.1048
   location: ''
   longitude: 77.1734
-  name: WhatsApp Video 2026-09-16 at 6.38.16 PM
-  source: data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4
+  name: WhatsApp Video 2026-09-16 at 6.50.55 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
   source_type: rtsp
 - camera_id: CAM-04
   enabled: true
