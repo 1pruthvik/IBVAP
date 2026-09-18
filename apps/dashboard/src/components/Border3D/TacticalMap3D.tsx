@@ -73,6 +73,78 @@ function drawRoundRect(
   }
 }
 
+export interface CameraPresetConfig {
+  origin: THREE.Vector3;
+  target: THREE.Vector3;
+  pTL: THREE.Vector3;
+  pTR: THREE.Vector3;
+  pBR: THREE.Vector3;
+  pBL: THREE.Vector3;
+}
+
+export const CAMERA_PRESETS: CameraPresetConfig[] = [
+  {
+    origin: new THREE.Vector3(0, 10.5, -28),
+    target: new THREE.Vector3(0, 0, 4),
+    pTL: new THREE.Vector3(-14.4, 0.02, -25.28),
+    pTR: new THREE.Vector3(14.4, 0.02, -25.28),
+    pBR: new THREE.Vector3(34.0, 0.02, 10.0),
+    pBL: new THREE.Vector3(-34.0, 0.02, 10.0),
+  },
+  {
+    origin: new THREE.Vector3(26, 10.5, -8),
+    target: new THREE.Vector3(2, 0, 2),
+    pTL: new THREE.Vector3(22.0, 0.02, -18.0),
+    pTR: new THREE.Vector3(30.0, 0.02, 2.0),
+    pBR: new THREE.Vector3(4.0, 0.02, 20.0),
+    pBL: new THREE.Vector3(-4.0, 0.02, 0.0),
+  },
+  {
+    origin: new THREE.Vector3(-26, 10.5, -8),
+    target: new THREE.Vector3(-2, 0, 2),
+    pTL: new THREE.Vector3(-30.0, 0.02, 2.0),
+    pTR: new THREE.Vector3(-22.0, 0.02, -18.0),
+    pBR: new THREE.Vector3(4.0, 0.02, 0.0),
+    pBL: new THREE.Vector3(-4.0, 0.02, 20.0),
+  },
+  {
+    origin: new THREE.Vector3(0, 10.5, 24),
+    target: new THREE.Vector3(0, 0, -4),
+    pTL: new THREE.Vector3(18.0, 0.02, 22.0),
+    pTR: new THREE.Vector3(-18.0, 0.02, 22.0),
+    pBR: new THREE.Vector3(-30.0, 0.02, -8.0),
+    pBL: new THREE.Vector3(30.0, 0.02, -8.0),
+  },
+];
+
+export function getCameraFootprint(camId: string, camerasList?: CameraItem[]): CameraPresetConfig {
+  const list = camerasList && camerasList.length > 0 ? camerasList : [
+    { id: 'CAM-01', name: 'Sector 1 - Perimeter 4K', url: '' },
+    { id: 'CAM-02', name: 'Sector 2 - Checkpoint Gate', url: '' },
+    { id: 'CAM-03', name: 'Sector 3 - Night Thermal', url: '' },
+    { id: 'CAM-04', name: 'Sector 4 - Tactical HD', url: '' },
+  ];
+  let idx = list.findIndex((c) => c.id.trim().toUpperCase() === camId.trim().toUpperCase());
+  if (idx < 0) {
+    const m = camId.match(/\d+/);
+    if (m) idx = Math.max(0, parseInt(m[0], 10) - 1);
+    else idx = 0;
+  }
+  if (idx < CAMERA_PRESETS.length) {
+    return CAMERA_PRESETS[idx];
+  }
+  const angle = (idx * (2 * Math.PI)) / Math.max(4, list.length);
+  const radius = 26.0;
+  return {
+    origin: new THREE.Vector3(Math.cos(angle) * radius, 10.5, Math.sin(angle) * radius),
+    target: new THREE.Vector3(0, 0, 0),
+    pTL: new THREE.Vector3(Math.cos(angle - 0.3) * (radius - 4), 0.02, Math.sin(angle - 0.3) * (radius - 4)),
+    pTR: new THREE.Vector3(Math.cos(angle + 0.3) * (radius - 4), 0.02, Math.sin(angle + 0.3) * (radius - 4)),
+    pBR: new THREE.Vector3(Math.cos(angle + 0.6) * 12, 0.02, Math.sin(angle + 0.6) * 12),
+    pBL: new THREE.Vector3(Math.cos(angle - 0.6) * 12, 0.02, Math.sin(angle - 0.6) * 12),
+  };
+}
+
 // High-resolution Canvas Billboard Sprite for Camera Tower Names & Status
 function createCameraLabelSprite(
   camId: string,
@@ -305,28 +377,70 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const mouseVec = useRef(new THREE.Vector2());
 
   // 2D Camera Bounding Box to 3D World Ground Coordinates Homography
-  const project2DTo3D = useCallback((bbox?: number[]): { x: number; z: number } => {
-    let [x1, y1, x2, y2] = bbox && bbox.length >= 4 ? bbox : [640, 360, 680, 420];
-    const W = 1280;
-    const H = 720;
-    if (x2 <= 1.0 && y2 <= 1.0) {
-      x1 *= W;
-      x2 *= W;
-      y1 *= H;
-      y2 *= H;
+  const project2DTo3D = useCallback((
+    targetOrBbox?: number[] | DetectedTarget,
+    explicitCamId?: string
+  ): { x: number; z: number } => {
+    let bbox: number[] | undefined;
+    let normalizedBbox: number[] | undefined;
+    let frameSize: number[] | undefined;
+    let camId = explicitCamId || activeCameraId || 'CAM-01';
+
+    if (targetOrBbox && typeof targetOrBbox === 'object' && !Array.isArray(targetOrBbox)) {
+      const tgt = targetOrBbox as DetectedTarget;
+      bbox = tgt.bbox;
+      normalizedBbox = tgt.normalized_bbox;
+      frameSize = tgt.frame_size;
+      if (tgt.camera_id) camId = tgt.camera_id;
+    } else if (Array.isArray(targetOrBbox)) {
+      bbox = targetOrBbox;
     }
-    const cx = (x1 + x2) / 2.0;
-    const bottomY = y2;
 
-    const u = (cx / W) * 2.0 - 1.0;
-    const v = Math.max(0.02, Math.min(1.0, bottomY / H));
+    const footprint = getCameraFootprint(camId, cameras);
 
-    const z = -26 + v * 36.0;
-    const spread = 14.0 + v * 20.0;
-    const x = u * spread;
+    let u_norm = 0.5;
+    let v_norm = 0.5;
+
+    if (normalizedBbox && normalizedBbox.length >= 4) {
+      const [nx1, ny1, nx2, ny2] = normalizedBbox;
+      u_norm = (nx1 + nx2) / 2.0;
+      v_norm = ny2;
+    } else if (frameSize && frameSize.length >= 2 && bbox && bbox.length >= 4) {
+      const [fw, fh] = frameSize;
+      const [x1, y1, x2, y2] = bbox;
+      u_norm = ((x1 + x2) / 2.0) / Math.max(1, fw);
+      v_norm = y2 / Math.max(1, fh);
+    } else if (bbox && bbox.length >= 4) {
+      let [x1, y1, x2, y2] = bbox;
+      if (x2 <= 1.0 && y2 <= 1.0) {
+        u_norm = (x1 + x2) / 2.0;
+        v_norm = y2;
+      } else {
+        const estW = x2 > 1280 ? 1920 : (x2 > 960 ? 1280 : (x2 > 640 ? 960 : 640));
+        const estH = Math.round(estW * (9 / 16));
+        u_norm = ((x1 + x2) / 2.0) / estW;
+        v_norm = y2 / estH;
+      }
+    }
+
+    // Clamp normalized coordinates inside camera coverage footprint
+    const u = Math.max(0.04, Math.min(0.96, u_norm));
+    const v = Math.max(0.04, Math.min(0.98, v_norm));
+
+    // Bilinear ground plane interpolation across camera footprint:
+    // v = 0 is far horizon (top edge: pTL to pTR)
+    // v = 1 is near ground (bottom edge: pBL to pBR)
+    const topX = footprint.pTL.x + u * (footprint.pTR.x - footprint.pTL.x);
+    const topZ = footprint.pTL.z + u * (footprint.pTR.z - footprint.pTL.z);
+
+    const botX = footprint.pBL.x + u * (footprint.pBR.x - footprint.pBL.x);
+    const botZ = footprint.pBL.z + u * (footprint.pBR.z - footprint.pBL.z);
+
+    const x = topX + v * (botX - topX);
+    const z = topZ + v * (botZ - topZ);
 
     return { x, z };
-  }, []);
+  }, [activeCameraId, cameras]);
 
   // Distance from point to line segment
   const computeDistanceToSegment = (
@@ -449,7 +563,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     // 8. Super-Smooth Kinematics Render Loop with GPU Pacing
     let clock = new THREE.Clock();
     let lastRenderTime = 0;
-    const minFrameInterval = 1000 / 45; // 45 FPS provides buttery smooth motion while reducing laptop GPU overhead
+    const minFrameInterval = 1000 / 60; // 60 FPS provides instant, responsive motion in sync with video stream
 
     const animate = (time: number) => {
       animFrameRef.current = requestAnimationFrame(animate);
@@ -460,29 +574,27 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       lastRenderTime = time;
 
       const dt = Math.min(clock.getDelta(), 0.05);
-      const now = Date.now();
 
-      // Update positions with continuous velocity dead-reckoning
+      // Smoothly track true detected positions in real-time
       kinematicStates.current.forEach((st, trackId) => {
         const mesh = entityMeshes.current.get(trackId);
         if (mesh) {
-          const elapsedSec = Math.min(0.5, (now - st.lastTime) / 1000);
-          const targetX = st.lastPos.x + st.velocity.x * elapsedSec;
-          const targetZ = st.lastPos.z + st.velocity.z * elapsedSec;
+          const targetX = st.lastPos.x;
+          const targetZ = st.lastPos.z;
 
-          // Smooth exponential position lerp
-          const lerpFactor = Math.min(1.0, dt * 16.0);
+          // Responsive exponential position lerp towards true detected ground position
+          const lerpFactor = Math.min(1.0, dt * 20.0);
           mesh.position.x += (targetX - mesh.position.x) * lerpFactor;
           mesh.position.z += (targetZ - mesh.position.z) * lerpFactor;
 
           // Smooth heading orientation
           const currentSpeed = Math.hypot(st.velocity.x, st.velocity.z);
-          if (currentSpeed > 0.2) {
+          if (currentSpeed > 0.15) {
             const targetAngle = Math.atan2(st.velocity.x, st.velocity.z);
             let diff = targetAngle - mesh.rotation.y;
             while (diff < -Math.PI) diff += Math.PI * 2;
             while (diff > Math.PI) diff -= Math.PI * 2;
-            mesh.rotation.y += diff * Math.min(1.0, dt * 10.0);
+            mesh.rotation.y += diff * Math.min(1.0, dt * 12.0);
           }
         }
       });
@@ -612,7 +724,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
           if (parentGrp && parentGrp.userData?.targetData && mountRef.current) {
             const data: DetectedTarget = parentGrp.userData.targetData;
-            const pos = project2DTo3D(data.bbox);
+            const pos = project2DTo3D(data);
             let minD = Infinity;
             fencesRef.current.forEach((f) => {
               const d = computeDistanceToSegment(pos.x, pos.z, f.p1.x, f.p1.z, f.p2.x, f.p2.z);
@@ -805,63 +917,17 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       { color: 0x991b1b, poleColor: 0x450a0a, label: '#991b1b' }, // Muted Crimson Earth
     ];
 
-    const PRESETS = [
-      {
-        origin: new THREE.Vector3(0, 10.5, -28),
-        target: new THREE.Vector3(0, 0, 4),
-        pTL: new THREE.Vector3(-14.4, 0.02, -25.28),
-        pTR: new THREE.Vector3(14.4, 0.02, -25.28),
-        pBR: new THREE.Vector3(34.0, 0.02, 10.0),
-        pBL: new THREE.Vector3(-34.0, 0.02, 10.0),
-      },
-      {
-        origin: new THREE.Vector3(26, 10.5, -8),
-        target: new THREE.Vector3(2, 0, 2),
-        pTL: new THREE.Vector3(22.0, 0.02, -18.0),
-        pTR: new THREE.Vector3(30.0, 0.02, 2.0),
-        pBR: new THREE.Vector3(4.0, 0.02, 20.0),
-        pBL: new THREE.Vector3(-4.0, 0.02, 0.0),
-      },
-      {
-        origin: new THREE.Vector3(-26, 10.5, -8),
-        target: new THREE.Vector3(-2, 0, 2),
-        pTL: new THREE.Vector3(-30.0, 0.02, 2.0),
-        pTR: new THREE.Vector3(-22.0, 0.02, -18.0),
-        pBR: new THREE.Vector3(4.0, 0.02, 0.0),
-        pBL: new THREE.Vector3(-4.0, 0.02, 20.0),
-      },
-      {
-        origin: new THREE.Vector3(0, 10.5, 24),
-        target: new THREE.Vector3(0, 0, -4),
-        pTL: new THREE.Vector3(18.0, 0.02, 22.0),
-        pTR: new THREE.Vector3(-18.0, 0.02, 22.0),
-        pBR: new THREE.Vector3(-30.0, 0.02, -8.0),
-        pBL: new THREE.Vector3(30.0, 0.02, -8.0),
-      },
-    ];
-
     cameraList.forEach((cam, idx) => {
       const isCurrentActive = cam.id === activeCameraId;
       const theme = PALETTE[idx % PALETTE.length];
-      const preset = PRESETS[idx % PRESETS.length];
+      const preset = getCameraFootprint(cam.id, cameraList);
 
-      let camOrigin = preset.origin;
-      let frustumTarget = preset.target;
-      let pTL = preset.pTL;
-      let pTR = preset.pTR;
-      let pBR = preset.pBR;
-      let pBL = preset.pBL;
-
-      if (idx >= 4) {
-        const angle = (idx * (2 * Math.PI)) / cameraList.length;
-        const radius = 26.0;
-        camOrigin = new THREE.Vector3(Math.cos(angle) * radius, 10.5, Math.sin(angle) * radius);
-        frustumTarget = new THREE.Vector3(0, 0, 0);
-        pTL = new THREE.Vector3(Math.cos(angle - 0.3) * (radius - 4), 0.02, Math.sin(angle - 0.3) * (radius - 4));
-        pTR = new THREE.Vector3(Math.cos(angle + 0.3) * (radius - 4), 0.02, Math.sin(angle + 0.3) * (radius - 4));
-        pBR = new THREE.Vector3(Math.cos(angle + 0.6) * 12, 0.02, Math.sin(angle + 0.6) * 12);
-        pBL = new THREE.Vector3(Math.cos(angle - 0.6) * 12, 0.02, Math.sin(angle - 0.6) * 12);
-      }
+      const camOrigin = preset.origin;
+      const frustumTarget = preset.target;
+      const pTL = preset.pTL;
+      const pTR = preset.pTR;
+      const pBR = preset.pBR;
+      const pBL = preset.pBL;
 
       // 1. Sleek Surveillance Camera Pole & Head
       const poleGeo = new THREE.CylinderGeometry(0.2, 0.3, 10.5, 12);
@@ -1096,7 +1162,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
     targets.forEach((target) => {
       currentTrackIds.add(target.track_id);
-      const pos = project2DTo3D(target.bbox);
+      const pos = project2DTo3D(target);
       const newPos = new THREE.Vector3(pos.x, 0, pos.z);
       const isThreat = (target.threat_score || 0) >= 50;
 
@@ -1286,6 +1352,10 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         entityGrp.userData = { trackId: target.track_id, targetData: target };
         scene.add(entityGrp);
         entityMeshes.current.set(target.track_id, entityGrp);
+      } else {
+        if (entityGrp.position.distanceTo(newPos) > 6.0) {
+          entityGrp.position.copy(newPos);
+        }
       }
 
       entityGrp.userData.targetData = target;

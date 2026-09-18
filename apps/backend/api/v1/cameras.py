@@ -638,6 +638,13 @@ class LowLatencyStreamer:
                     "track_id": trk.track_id,
                     "object_type": trk.object_type,
                     "bbox": [int(x1), int(y1), int(x2), int(y2)],
+                    "frame_size": [int(w_f), int(h_f)],
+                    "normalized_bbox": [
+                        round(float(x1) / max(1, w_f), 4),
+                        round(float(y1) / max(1, h_f), 4),
+                        round(float(x2) / max(1, w_f), 4),
+                        round(float(y2) / max(1, h_f), 4),
+                    ],
                     "confidence": float(trk.confidence),
                     "threat_score": score,
                     "severity": evt.severity,
@@ -897,8 +904,8 @@ class LowLatencyStreamer:
                         self.latest_jpeg = jpeg_bytes
                         self.latest_jpeg_id += 1
 
-                # Real-time synchronization of targets for 3D Tactical Map & Side Panel (~3 Hz)
-                if self.frame_index % 10 == 0:
+                # Real-time synchronization of targets for 3D Tactical Map & Side Panel (~15 Hz)
+                if self.frame_index % 2 == 0:
                     broadcaster.broadcast_sync("targets.update", {
                         "camera_id": self.camera_id,
                         "targets": targets,

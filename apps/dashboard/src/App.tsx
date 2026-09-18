@@ -95,6 +95,8 @@ export interface DetectedTarget {
   track_id: string;
   object_type: string;
   bbox: [number, number, number, number];
+  frame_size?: [number, number];
+  normalized_bbox?: [number, number, number, number];
   confidence: number;
   threat_score: number;
   severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' | string;
@@ -235,6 +237,7 @@ export const App: React.FC = () => {
     setIsCameraMenuOpen(false);
     setStreamKey(Date.now());
     setIsConnected(true);
+    setDetectedTargets([]);
     probeAndConnect(cam.url, cam.id, cam.name);
   };
 
@@ -540,6 +543,11 @@ export const App: React.FC = () => {
     }
   }, [isConnected]);
 
+  const cameraIdRef = useRef<string>(cameraId);
+  useEffect(() => {
+    cameraIdRef.current = cameraId;
+  }, [cameraId]);
+
   // Global Spacebar shortcut for Play / Pause
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -580,12 +588,15 @@ export const App: React.FC = () => {
       }
       const now = performance.now();
       if (event.targets && Array.isArray(event.targets)) {
-        if (now - lastTargetsUpdate > 250) {
+        // Only accept targets for the currently active camera to prevent race conditions across cameras
+        const isForActiveCam = !event.camera_id || event.camera_id.trim().toUpperCase() === cameraIdRef.current.trim().toUpperCase();
+        if (isForActiveCam && now - lastTargetsUpdate > 50) {
           lastTargetsUpdate = now;
           setDetectedTargets(event.targets);
         }
       } else if (event.track_id && event.threat_score !== undefined) {
-        if (now - lastTargetsUpdate > 250) {
+        const isForActiveCam = !event.camera_id || event.camera_id.trim().toUpperCase() === cameraIdRef.current.trim().toUpperCase();
+        if (isForActiveCam && now - lastTargetsUpdate > 50) {
           lastTargetsUpdate = now;
           setDetectedTargets((prev) => {
             const idx = prev.findIndex((t) => t.track_id === event.track_id);
