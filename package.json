@@ -1,0 +1,13 @@
+{
+  "name": "ibvap",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Intelligent Border Video Analytics Platform (IBVAP)",
+  "scripts": {
+    "dev": "npm --prefix apps/dashboard run dev",
+    "build": "npm --prefix apps/dashboard run build",
+    "preview": "npm --prefix apps/dashboard run preview",
+    "backend": "python -m uvicorn apps.backend.main:app --host 127.0.0.1 --port 8000",
+    "start": "powershell -ExecutionPolicy Bypass -File ./start_all.ps1"
+  }
+}

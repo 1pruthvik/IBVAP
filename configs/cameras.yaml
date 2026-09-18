@@ -3,53 +3,62 @@ cameras:
   enabled: true
   fps: 25.0
   latitude: 31.1048
-  location: Sector 1A - North Post
+  location: ''
   longitude: 77.1734
   name: WhatsApp Video 2026-09-17 at 21.26.31
   source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
-  source_type: file
+  source_type: rtsp
+- camera_id: CAM - 02
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.51.34 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.51.34_PM.mp4
+  source_type: rtsp
+- camera_id: CAM - 03
+  enabled: true
+  fps: 25.0
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.50.55 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
+  source_type: rtsp
 - camera_id: CAM-02
   enabled: true
   fps: 25.0
-  latitude: 31.1055
-  location: Sector 2B - East Ridge
-  longitude: 77.1742
-  name: WhatsApp Video 2026-09-17 at 21.26.30 (1)
-  source: data/videos/WhatsApp_Video_2026-09-17_at_21.26.30__1_.mp4
-  source_type: file
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.50.05 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.05_PM.mp4
+  source_type: rtsp
 - camera_id: CAM-03
   enabled: true
   fps: 25.0
-  latitude: 31.1042
-  location: Sector 1B - Checkpoint
-  longitude: 77.1729
-  name: WhatsApp Footage 3
-  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
-  source_type: file
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: WhatsApp Video 2026-09-16 at 6.38.16 PM
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4
+  source_type: rtsp
 - camera_id: CAM-04
   enabled: true
   fps: 25.0
-  latitude: 31.1035
-  location: Sector 3A - West Corridor
-  longitude: 77.1715
-  name: Sector 4 - Thermal Turret
-  source: data/videos/cam04_thermal.mp4
-  source_type: file
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: Sector 4 - Perimeter
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.38.16_PM.mp4
+  source_type: rtsp
 - camera_id: CAM-05
   enabled: true
   fps: 25.0
-  latitude: 31.1021
-  location: Sector 4C - South Outpost
-  longitude: 77.1708
-  name: South Buffer Zone
-  source: '0'
-  source_type: file
-- camera_id: CAM-06
-  enabled: true
-  fps: 25.0
-  latitude: 31.1062
-  location: Sector 2A - High Mast
-  longitude: 77.175
-  name: Perimeter Thermal Turret
-  source: '0'
-  source_type: file
+  latitude: 31.1048
+  location: ''
+  longitude: 77.1734
+  name: Sector 5 - Perimeter
+  source: data/videos/WhatsApp_Video_2026-09-16_at_6.50.55_PM.mp4
+  source_type: rtsp

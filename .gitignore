@@ -72,6 +72,7 @@ data/evidence/*
 *.h264
 
 # Database and cache
+*.sqlite
 *.sqlite3
 *.db
 dump.rdb

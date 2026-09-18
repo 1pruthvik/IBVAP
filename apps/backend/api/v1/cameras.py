@@ -65,6 +65,8 @@ async def upload_video(file: UploadFile = File(...)):
         ext = ".mp4"
         clean_name = f"{base_name}{ext}"
     
+    logger.info("upload_video_initiated: original=%s, clean=%s", file.filename, clean_name)
+    
     # 1. Gracefully release any active streamer currently holding this filename in Windows
     with _streamer_pool_lock:
         for k, st in list(_streamer_pool.items()):

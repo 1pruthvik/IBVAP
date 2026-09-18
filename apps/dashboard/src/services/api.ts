@@ -141,27 +141,62 @@ export const probeStream = async (
 
 
 export const uploadVideoFile = async (
-  file: File
+  file: File,
+  onProgress?: (percent: number) => void
 ): Promise<{ success: boolean; source?: string; filename?: string; message?: string; error?: string }> => {
-  try {
-    const formData = new FormData();
-    formData.append('file', file);
-    const response = await fetch(`${API_BASE_URL}/cameras/upload`, {
-      method: 'POST',
-      body: formData,
+  const tryUpload = (endpoint: string): Promise<{ success: boolean; source?: string; filename?: string; message?: string; error?: string }> => {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', endpoint);
+      xhr.timeout = 180000; // 3 minutes for high-res surveillance files
+
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable) {
+            const pct = Math.round((evt.loaded / evt.total) * 100);
+            onProgress(pct);
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const parsed = JSON.parse(xhr.responseText);
+            resolve(parsed);
+          } catch {
+            resolve({ success: true, message: 'Upload completed' });
+          }
+        } else {
+          let detail = `Upload failed (HTTP ${xhr.status})`;
+          try {
+            const err = JSON.parse(xhr.responseText);
+            detail = err.detail || err.message || detail;
+          } catch {}
+          reject(new Error(detail));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error during video upload'));
+      xhr.ontimeout = () => reject(new Error('Upload timed out. Please try again.'));
+
+      const formData = new FormData();
+      formData.append('file', file);
+      xhr.send(formData);
     });
-    const text = await response.text();
-    if (!response.ok) {
-      let detail = 'Upload failed';
-      try {
-        const errData = JSON.parse(text);
-        detail = errData.detail || detail;
-      } catch {}
-      throw new Error(detail);
+  };
+
+  const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
+  const directUrl = `http://${host}:8000/api/v1/cameras/upload`;
+
+  try {
+    return await tryUpload(`${API_BASE_URL}/cameras/upload`);
+  } catch (firstErr: any) {
+    try {
+      return await tryUpload(directUrl);
+    } catch {
+      return { success: false, error: firstErr?.message || 'Failed to upload video file' };
     }
-    return JSON.parse(text);
-  } catch (err: any) {
-    return { success: false, error: err.message || 'Failed to upload video file' };
   }
 };
 
