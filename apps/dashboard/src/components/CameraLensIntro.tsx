@@ -20,7 +20,7 @@ import cctvStaticMaster from '../assets/cctv_lens_intro.jpg';
 
 interface CameraLensIntroProps {
   onConnect: (source: string, cameraId?: string) => Promise<{ success: boolean; error?: string } | boolean>;
-  onFileUpload: (file: File) => Promise<{ success: boolean; source?: string; error?: string }>;
+  onFileUpload: (file: File, onProgress?: (percent: number) => void) => Promise<{ success: boolean; source?: string; error?: string }>;
   initialSource?: string;
   onFinishIntro: () => void;
 }
@@ -44,6 +44,8 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
   const [stage, setStage] = useState<IntroStage>('INITIAL');
   const [streamUrl, setStreamUrl] = useState<string>(initialSource || 'data/videos/6187935-uhd_3840_2160_30fps.mp4');
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [uploadPercent, setUploadPercent] = useState<number>(0);
+  const [uploadFilename, setUploadFilename] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -191,11 +193,14 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
     if (!file) return;
 
     setIsUploading(true);
+    setUploadPercent(0);
+    setUploadFilename(file.name);
     setErrorMessage('');
 
     try {
-      const res = await onFileUpload(file);
+      const res = await onFileUpload(file, (pct) => setUploadPercent(pct));
       if (res.success && res.source) {
+        setUploadPercent(100);
         setStreamUrl(res.source);
         setIsUploading(false);
         localStorage.setItem('ibvap_intro_dismissed', 'true');
@@ -540,7 +545,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                     ) : (
                       <Upload className="w-3.5 h-3.5 text-neutral-200" />
                     )}
-                    <span className="text-[11px]">{isUploading ? 'Uploading...' : 'Upload'}</span>
+                    <span className="text-[11px]">{isUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
                   </button>
                 </div>
 
@@ -554,6 +559,22 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                   <span>Connect</span>
                 </button>
               </form>
+
+              {/* Upload Progress Bar */}
+              {isUploading && (
+                <div className="mt-2.5 w-full max-w-sm bg-black/85 border border-white/20 p-2.5 rounded-xl space-y-1.5 backdrop-blur-md animate-fade-in select-none">
+                  <div className="flex items-center justify-between text-[11px] font-mono font-bold text-emerald-300">
+                    <span className="truncate max-w-[200px]">Uploading: {uploadFilename || 'video'}</span>
+                    <span>{uploadPercent}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden border border-white/10">
+                    <div
+                      className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                      style={{ width: `${Math.max(3, uploadPercent)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Error Message */}
               {errorMessage && (

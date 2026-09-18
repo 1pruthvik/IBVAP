@@ -26,6 +26,8 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
   const [sourceType, setSourceType] = useState<'rtsp' | 'file' | 'webcam'>('rtsp');
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number>(0);
+  const [uploadFilename, setUploadFilename] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -69,11 +71,14 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
     if (!file) return;
 
     setIsUploading(true);
+    setUploadPercent(0);
+    setUploadFilename(file.name);
     setStatusMessage(null);
 
     try {
-      const res = await uploadVideoFile(file);
+      const res = await uploadVideoFile(file, (pct) => setUploadPercent(pct));
       if (res.success && res.source) {
+        setUploadPercent(100);
         setSource(res.source);
         setSourceType('file');
         const cleanName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Uploaded Surveillance Video';
@@ -86,6 +91,8 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
       setStatusMessage({ type: 'error', text: err?.message || 'Error uploading video.' });
     } finally {
       setIsUploading(false);
+      setUploadPercent(0);
+      setUploadFilename('');
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
@@ -272,9 +279,24 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 ) : (
                   <Upload className="w-3 h-3 text-cyan-300" />
                 )}
-                <span>{isUploading ? 'Uploading...' : 'Upload'}</span>
+                <span>{isUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
               </button>
             </div>
+            {/* Upload Progress Bar */}
+            {isUploading && (
+              <div className="mt-2 w-full bg-slate-950/90 border border-cyan-500/40 p-2 rounded space-y-1.5 backdrop-blur-sm animate-fade-in select-none">
+                <div className="flex items-center justify-between text-[11px] font-mono font-bold text-cyan-300">
+                  <span className="truncate max-w-[200px]">Uploading: {uploadFilename || 'video'}</span>
+                  <span>{uploadPercent}%</span>
+                </div>
+                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden border border-cyan-900">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-500 to-teal-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_8px_rgba(6,182,212,0.8)]"
+                    style={{ width: `${Math.max(3, uploadPercent)}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Location & FPS */}

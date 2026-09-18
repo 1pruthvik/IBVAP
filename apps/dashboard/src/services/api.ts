@@ -161,6 +161,7 @@ export const uploadVideoFile = async (
 
       xhr.onload = () => {
         if (xhr.status >= 200 && xhr.status < 300) {
+          if (onProgress) onProgress(100);
           try {
             const parsed = JSON.parse(xhr.responseText);
             resolve(parsed);

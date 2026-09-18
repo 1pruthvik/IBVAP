@@ -168,6 +168,7 @@ export const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isModalUploading, setIsModalUploading] = useState<boolean>(false);
   const [uploadPercent, setUploadPercent] = useState<number>(0);
+  const [uploadingFilename, setUploadingFilename] = useState<string>('');
   const addCamFileInputRef = useRef<HTMLInputElement>(null);
   const editCamFileInputRef = useRef<HTMLInputElement>(null);
   const [connectionStatus, setConnectionStatus] = useState<'idle' | 'probing' | 'connected' | 'failed'>('connected');
@@ -315,6 +316,7 @@ export const App: React.FC = () => {
 
     setIsModalUploading(true);
     setUploadPercent(0);
+    setUploadingFilename(file.name);
     if (isEdit) setEditCamError('');
     else setAddCamError('');
 
@@ -411,6 +413,7 @@ export const App: React.FC = () => {
     } finally {
       setIsModalUploading(false);
       setUploadPercent(0);
+      setUploadingFilename('');
       if (isEdit && editCamFileInputRef.current) editCamFileInputRef.current.value = '';
       if (!isEdit && addCamFileInputRef.current) addCamFileInputRef.current.value = '';
     }
@@ -781,14 +784,18 @@ export const App: React.FC = () => {
     if (!file) return;
 
     setUploadingCamId(targetCamId);
-    setStatusMessage(`Uploading '${file.name}' for ${targetCamId}...`);
+    setUploadingFilename(file.name);
+    setUploadPercent(0);
+    setStatusMessage(`Uploading '${file.name}' for ${targetCamId} (0%)...`);
     setStreamErrors((prev) => ({ ...prev, [targetCamId]: false }));
 
     try {
       const res = await uploadVideoFile(file, (pct) => {
+        setUploadPercent(pct);
         setStatusMessage(`Uploading '${file.name}' for ${targetCamId} (${pct}%)...`);
       });
       if (res.success && res.source) {
+        setUploadPercent(100);
         const cleanName = file.name.replace(/\.[^/.]+$/, '').trim() || `Video ${targetCamId}`;
 
         setCameras((prev) => {
@@ -829,6 +836,8 @@ export const App: React.FC = () => {
       alert(err?.message || `Error uploading video for ${targetCamId}`);
     } finally {
       setUploadingCamId(null);
+      setUploadingFilename('');
+      setUploadPercent(0);
     }
   };
 
@@ -1337,10 +1346,22 @@ export const App: React.FC = () => {
 
                       {/* Uploading In-Progress Overlay */}
                       {uploadingCamId === cameraId && (
-                        <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center gap-2 text-white animate-fade-in">
-                          <RefreshCw className="w-8 h-8 animate-spin text-emerald-400" />
-                          <span className="text-xs font-mono font-bold text-emerald-300">UPLOADING VIDEO...</span>
-                          <span className="text-[10px] text-neutral-400 font-mono">{cameraId}</span>
+                        <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center gap-3 text-white animate-fade-in p-6">
+                          <RefreshCw className="w-9 h-9 animate-spin text-emerald-400" />
+                          <div className="flex flex-col items-center gap-0.5 text-center">
+                            <span className="text-sm font-mono font-bold tracking-wider text-emerald-300">
+                              UPLOADING VIDEO {uploadPercent > 0 ? `${uploadPercent}%` : ''}
+                            </span>
+                            <span className="text-xs text-neutral-300 font-mono truncate max-w-xs">{uploadingFilename || cameraId}</span>
+                          </div>
+                          {/* Animated Progress Bar */}
+                          <div className="w-60 max-w-full h-2 bg-neutral-800/90 rounded-full overflow-hidden border border-white/20 shadow-inner">
+                            <div
+                              className="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_10px_rgba(52,211,153,0.9)]"
+                              style={{ width: `${Math.max(4, uploadPercent)}%` }}
+                            />
+                          </div>
+                          <span className="text-[11px] text-neutral-400 font-mono">{uploadPercent}% completed</span>
                         </div>
                       )}
 
@@ -1521,10 +1542,19 @@ export const App: React.FC = () => {
 
                           {/* Uploading In-Progress Overlay */}
                           {isCamUploading && (
-                            <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center gap-2 text-white animate-fade-in">
+                            <div className="absolute inset-0 z-30 bg-black/85 backdrop-blur-md flex flex-col items-center justify-center gap-2 text-white animate-fade-in p-3 text-center">
                               <RefreshCw className="w-7 h-7 animate-spin text-emerald-400" />
-                              <span className="text-xs font-mono font-bold text-emerald-300">UPLOADING VIDEO...</span>
-                              <span className="text-[10px] text-neutral-400 font-mono">{cam.id}</span>
+                              <span className="text-xs font-mono font-bold text-emerald-300">
+                                UPLOADING {uploadPercent > 0 ? `${uploadPercent}%` : ''}
+                              </span>
+                              {/* Mini Progress Bar */}
+                              <div className="w-32 max-w-[80%] h-1.5 bg-neutral-800 rounded-full overflow-hidden border border-white/10">
+                                <div
+                                  className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                                  style={{ width: `${Math.max(5, uploadPercent)}%` }}
+                                />
+                              </div>
+                              <span className="text-[10px] text-neutral-400 font-mono truncate max-w-[140px]">{uploadingFilename || cam.id}</span>
                             </div>
                           )}
 
@@ -2099,7 +2129,9 @@ export const App: React.FC = () => {
               ) : (
                 <Upload className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span className="hidden sm:inline text-[11px] leading-none">{isUploading ? 'Uploading...' : 'Upload'}</span>
+              <span className="hidden sm:inline text-[11px] leading-none">
+                {isUploading ? (uploadPercent > 0 ? `Uploading ${uploadPercent}%` : 'Uploading...') : 'Upload'}
+              </span>
             </button>
 
             {/* Connect / Disconnect Action Button (Transparent with Red Glow on Disconnect) */}
@@ -2236,7 +2268,22 @@ export const App: React.FC = () => {
                     <span>{isModalUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
                   </button>
                 </div>
-                {newCamUrl && (
+                {/* Modal Upload Progress Bar */}
+                {isModalUploading && (
+                  <div className="mt-2.5 w-full bg-black/60 border border-white/15 p-2.5 rounded-xl space-y-1.5 backdrop-blur-sm animate-fade-in select-none">
+                    <div className="flex items-center justify-between text-[11px] font-mono font-bold text-emerald-300">
+                      <span className="truncate max-w-[180px]">Uploading: {uploadingFilename || 'video'}</span>
+                      <span>{uploadPercent}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden border border-white/10">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                        style={{ width: `${Math.max(3, uploadPercent)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {newCamUrl && !isModalUploading && (
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
                     <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                     <span className="truncate">Ready: {newCamUrl}</span>
@@ -2370,7 +2417,22 @@ export const App: React.FC = () => {
                     <span>{isModalUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
                   </button>
                 </div>
-                {editCamUrl && (
+                {/* Modal Upload Progress Bar */}
+                {isModalUploading && (
+                  <div className="mt-2.5 w-full bg-black/60 border border-white/15 p-2.5 rounded-xl space-y-1.5 backdrop-blur-sm animate-fade-in select-none">
+                    <div className="flex items-center justify-between text-[11px] font-mono font-bold text-emerald-300">
+                      <span className="truncate max-w-[180px]">Uploading: {uploadingFilename || 'video'}</span>
+                      <span>{uploadPercent}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-neutral-800 rounded-full overflow-hidden border border-white/10">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-sky-400 transition-all duration-150 ease-out rounded-full shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                        style={{ width: `${Math.max(3, uploadPercent)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                {editCamUrl && !isModalUploading && (
                   <div className="mt-2 flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
                     <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                     <span className="truncate">Ready: {editCamUrl}</span>
