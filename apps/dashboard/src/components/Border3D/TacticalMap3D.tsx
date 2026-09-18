@@ -4,7 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   Edit3,
   Trash2,
-  AlertTriangle
+  AlertTriangle,
+  Camera as CameraIcon,
 } from 'lucide-react';
 import { DetectedTarget, CameraItem } from '../../App';
 
@@ -29,6 +30,7 @@ export interface TacticalMap3DProps {
   videoSource?: string;
   onSelectTarget?: (trackId: string) => void;
   selectedTargetId?: string | null;
+  onSelectCamera?: (cameraId: string) => void;
   className?: string;
 }
 
@@ -54,6 +56,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   videoSource = '',
   onSelectTarget,
   selectedTargetId,
+  onSelectCamera,
   className = '',
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -62,6 +65,11 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const animFrameRef = useRef<number | null>(null);
+
+  const onSelectCameraRef = useRef(onSelectCamera);
+  onSelectCameraRef.current = onSelectCamera;
+  const onSelectTargetRef = useRef(onSelectTarget);
+  onSelectTargetRef.current = onSelectTarget;
 
   // Drawing mode & Selection states
   const [isDrawingFence, setIsDrawingFence] = useState<boolean>(false);
@@ -102,6 +110,13 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     speed: number;
     distanceToFence: number;
     ttf: number | null;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+
+  const [hoveredCamera, setHoveredCamera] = useState<{
+    id: string;
+    name: string;
     screenX: number;
     screenY: number;
   } | null>(null);
@@ -325,6 +340,11 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
     };
     window.addEventListener('resize', handleResize);
 
+    const resizeObserver = new ResizeObserver(() => {
+      handleResize();
+    });
+    resizeObserver.observe(container);
+
     // Mouse Move Listener
     const onPointerMove = (e: MouseEvent) => {
       const gPt = getGroundPoint(e);
@@ -388,7 +408,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         return;
       }
 
-      // C. Hovering over 3D tracked entity
+      // C. Hovering over Camera Rigs or 3D Tracked Entities
       if (mountRef.current && cameraRef.current && !isDrawingFenceRef.current && !draggingFence.current) {
         const rect = mountRef.current.getBoundingClientRect();
         const mouseNorm = new THREE.Vector2(
@@ -397,6 +417,27 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         );
         raycaster.current.setFromCamera(mouseNorm, cameraRef.current);
 
+        // Check Camera Rigs Hover
+        const camHits = raycaster.current.intersectObjects(cameraRigGroup.current.children, true);
+        if (camHits.length > 0) {
+          let hitCam: THREE.Object3D | null = camHits[0].object;
+          while (hitCam && !hitCam.userData?.isCamera && hitCam.parent) {
+            hitCam = hitCam.parent;
+          }
+          if (hitCam && hitCam.userData?.cameraId) {
+            setHoveredCamera({
+              id: hitCam.userData.cameraId,
+              name: hitCam.userData.cameraName || hitCam.userData.cameraId,
+              screenX: e.clientX - rect.left,
+              screenY: e.clientY - rect.top,
+            });
+            setHoveredTrack(null);
+            return;
+          }
+        }
+        setHoveredCamera(null);
+
+        // Check Tracked Entity Hover
         const meshesArray = Array.from(entityMeshes.current.values());
         const entityHits = raycaster.current.intersectObjects(meshesArray, true);
 
@@ -476,6 +517,38 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
         );
         raycaster.current.setFromCamera(mouseNorm, cameraRef.current);
 
+        // 1. Check if clicked on a Camera Rig
+        const camHits = raycaster.current.intersectObjects(cameraRigGroup.current.children, true);
+        if (camHits.length > 0) {
+          let hitCam: THREE.Object3D | null = camHits[0].object;
+          while (hitCam && !hitCam.userData?.isCamera && hitCam.parent) {
+            hitCam = hitCam.parent;
+          }
+          if (hitCam && hitCam.userData?.cameraId) {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectCameraRef.current?.(hitCam.userData.cameraId);
+            return;
+          }
+        }
+
+        // 2. Check if clicked on a Tracked Entity
+        const meshesArray = Array.from(entityMeshes.current.values());
+        const entityHits = raycaster.current.intersectObjects(meshesArray, true);
+        if (entityHits.length > 0) {
+          let parentGrp: THREE.Object3D | null = entityHits[0].object;
+          while (parentGrp && !parentGrp.userData?.trackId && parentGrp.parent) {
+            parentGrp = parentGrp.parent;
+          }
+          if (parentGrp && parentGrp.userData?.trackId) {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectTargetRef.current?.(parentGrp.userData.trackId);
+            return;
+          }
+        }
+
+        // 3. Check if clicked on a Virtual Fence
         const fenceMeshGroups = Array.from(fenceObjects.current.values());
         const hits = raycaster.current.intersectObjects(fenceMeshGroups, true);
 
@@ -525,6 +598,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      resizeObserver.disconnect();
       container.removeEventListener('pointermove', onPointerMove);
       container.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
@@ -622,12 +696,14 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       });
       const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.set(camOrigin.x, 5.25, camOrigin.z);
+      pole.userData = { isCamera: true, cameraId: cam.id, cameraName: cam.name };
       cameraRigGroup.current.add(pole);
 
       const mountArmGeo = new THREE.BoxGeometry(0.3, 0.3, 1.2);
       const mountArmMat = new THREE.MeshStandardMaterial({ color: isCurrentActive ? theme.poleColor : 0x1e293b });
       const mountArm = new THREE.Mesh(mountArmGeo, mountArmMat);
       mountArm.position.set(camOrigin.x, 10.2, camOrigin.z + 0.5);
+      mountArm.userData = { isCamera: true, cameraId: cam.id, cameraName: cam.name };
       cameraRigGroup.current.add(mountArm);
 
       const camHeadGeo = new THREE.BoxGeometry(1.0, 0.7, 1.6);
@@ -639,6 +715,7 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       const camHead = new THREE.Mesh(camHeadGeo, camHeadMat);
       camHead.position.copy(camOrigin);
       camHead.lookAt(frustumTarget);
+      camHead.userData = { isCamera: true, cameraId: cam.id, cameraName: cam.name };
       cameraRigGroup.current.add(camHead);
 
       const lensGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.3, 16);
@@ -646,7 +723,16 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
       const lens = new THREE.Mesh(lensGeo, lensMat);
       lens.rotation.x = Math.PI / 2;
       lens.position.set(0, 0, 0.85);
+      lens.userData = { isCamera: true, cameraId: cam.id, cameraName: cam.name };
       camHead.add(lens);
+
+      // Invisible hit cylinder for easy raycasting/clicking from any perspective
+      const hitCylinderGeo = new THREE.CylinderGeometry(1.8, 1.8, 14, 8);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      const camHitBox = new THREE.Mesh(hitCylinderGeo, hitMat);
+      camHitBox.position.set(camOrigin.x, 6, camOrigin.z);
+      camHitBox.userData = { isCamera: true, cameraId: cam.id, cameraName: cam.name };
+      cameraRigGroup.current.add(camHitBox);
 
       // 2. Camera View Frustum Cone & Shaded Ground Footprint
       const fovLoopGeo = new THREE.BufferGeometry().setFromPoints([pTL, pTR, pBR, pBL, pTL]);
@@ -1208,6 +1294,27 @@ export const TacticalMap3D: React.FC<TacticalMap3DProps> = ({
           <div className="text-neutral-400 text-[11px] flex justify-between">
             <span>Fence Dist:</span>
             <span className="text-white font-mono">{hoveredTrack.distanceToFence.toFixed(1)} m</span>
+          </div>
+        </div>
+      )}
+
+      {hoveredCamera && (
+        <div
+          className="absolute pointer-events-none z-30 bg-black/90 border border-sky-400/50 p-2.5 rounded-xl shadow-2xl text-xs space-y-1 backdrop-blur-md min-w-[170px]"
+          style={{
+            left: `${Math.min(window.innerWidth - 200, Math.max(20, hoveredCamera.screenX + 15))}px`,
+            top: `${Math.max(20, hoveredCamera.screenY - 60)}px`,
+          }}
+        >
+          <div className="flex items-center gap-1.5 font-bold border-b border-white/10 pb-1 text-sky-400">
+            <CameraIcon className="w-3.5 h-3.5" />
+            <span className="font-mono">{hoveredCamera.id}</span>
+          </div>
+          <div className="text-neutral-300 text-[11px] truncate max-w-[190px]">
+            {hoveredCamera.name}
+          </div>
+          <div className="text-[10px] text-sky-300/90 font-mono flex items-center gap-1">
+            <span>Click to switch feed</span>
           </div>
         </div>
       )}

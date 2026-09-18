@@ -58,6 +58,7 @@ import {
 import { wsClient } from './services/websocket';
 import { CameraLensIntro } from './components/CameraLensIntro';
 import cctvLensStaticBg from './assets/cctv_lens_intro.jpg';
+import { TacticalMap3D } from './components/Border3D/TacticalMap3D';
 
 export interface CameraItem {
   id: string;
@@ -1214,11 +1215,18 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* 2. Main Workspace: Full-Width Video Viewport */}
+      {/* 2. Main Workspace: Split / Video / 3D Tactical Viewports */}
       <main className="flex-1 relative flex min-h-0 overflow-hidden bg-transparent z-10 w-full">
-        <div className="flex-1 flex flex-col min-h-0 w-full h-full">
-          {/* Live Video Viewport Glass Panel */}
-          <section
+        {/* Workspace Panels Container: Split or Single Viewport */}
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full h-full gap-3.5">
+          {/* 1. Live Video Viewport Panel */}
+          <div
+            className={`flex-1 flex-col min-h-0 h-full overflow-hidden transition-all duration-300 ${
+              workspaceMode === '3d' ? 'hidden' : 'flex'
+            }`}
+          >
+            {/* Live Video Viewport Glass Panel */}
+            <section
             ref={videoContainerRef}
             onClick={effectiveGrid === 1 ? handleVideoClick : undefined}
             className={`w-full h-full flex flex-col relative overflow-hidden glass-panel rounded-2xl min-h-0 group ${
@@ -1657,6 +1665,46 @@ export const App: React.FC = () => {
                 )}
               </div>
             </section>
+          </div>
+
+          {/* 2. Tactical 3D Digital Twin Map Glass Panel */}
+          <div
+            className={`flex-1 flex-col min-h-0 h-full overflow-hidden glass-panel rounded-2xl relative transition-all duration-300 ${
+              workspaceMode === 'video' ? 'hidden' : 'flex'
+            }`}
+          >
+            {/* Top Tactical Status Bar over 3D Map */}
+            <div className="absolute top-4 left-4 z-20 flex items-center gap-2 pointer-events-none select-none">
+              <div className="glass-pill bg-black/60 border border-white/20 px-3 py-1.5 rounded-full flex items-center gap-2 backdrop-blur-md shadow-lg">
+                <div className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse" />
+                <span className="text-[11px] font-mono font-bold tracking-wider text-white">3D TACTICAL TWIN</span>
+                <span className="text-[10px] font-mono text-neutral-400">|</span>
+                <span className="text-[10px] font-mono text-sky-400 font-semibold">{cameraId}</span>
+                {detectedTargets.length > 0 && (
+                  <>
+                    <span className="text-[10px] font-mono text-neutral-400">|</span>
+                    <span className="text-[10px] font-mono text-neutral-300">{detectedTargets.length} ACTIVE TRACKS</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* 3D Tactical Map Component */}
+            <TacticalMap3D
+              targets={detectedTargets}
+              cameras={cameras}
+              activeCameraId={cameraId}
+              isConnected={isConnected}
+              videoSource={rtspUrl}
+              onSelectTarget={(trackId) => setSelectedTargetId(trackId)}
+              selectedTargetId={selectedTargetId}
+              onSelectCamera={(camId) => {
+                const cam = cameras.find((c) => c.id === camId);
+                if (cam) handleSelectCamera(cam);
+              }}
+              className="w-full h-full"
+            />
+          </div>
         </div>
 
         {/* 3. Floating Flyout Side Drawer: Target Intelligence */}
