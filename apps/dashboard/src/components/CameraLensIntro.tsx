@@ -42,7 +42,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
   onFinishIntro,
 }) => {
   const [stage, setStage] = useState<IntroStage>('INITIAL');
-  const [streamUrl, setStreamUrl] = useState<string>(initialSource || 'data/videos/6187935-uhd_3840_2160_30fps.mp4');
+  const [streamUrl, setStreamUrl] = useState<string>(initialSource || '');
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadPercent, setUploadPercent] = useState<number>(0);
   const [uploadFilename, setUploadFilename] = useState<string>('');
@@ -238,27 +238,6 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
       }`}
       style={{ perspective: '1400px' }}
     >
-      {/* Top Bar with Brand & Direct Skip Button */}
-      <div className="absolute top-4 left-6 right-6 flex items-center justify-between z-50">
-        <div className="flex items-center space-x-2 text-white/80 font-mono text-xs tracking-widest uppercase">
-          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-          <span>IBVAP SURVEILLANCE SYSTEM</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            localStorage.setItem('ibvap_intro_dismissed', 'true');
-            setStage('COMPLETE');
-            onFinishIntro();
-          }}
-          className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white font-mono text-xs tracking-wider transition-all duration-200 cursor-pointer hover:scale-105 flex items-center gap-1.5"
-          title="Directly Open Tactical Dashboard"
-        >
-          <span>Enter Dashboard</span>
-          <span>&rarr;</span>
-        </button>
-      </div>
-
       {/* Pitch-black background that fades synchronously as rims bloom out to reveal dashboard */}
       <div
         className={`absolute inset-0 bg-[#000000] pointer-events-none transition-opacity duration-800 ease-out ${
@@ -516,7 +495,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                     onFocus={() => setIsInputActive(true)}
                     onBlur={() => setIsInputActive(false)}
                     onChange={(e) => setStreamUrl(e.target.value)}
-                    placeholder="URL, RTSP, or upload"
+                    placeholder="Enter RTSP URL (e.g. rtsp://192.168.1.100:554/live) or upload video"
                     className="flex-1 bg-transparent text-xs sm:text-[13px] text-white placeholder-neutral-400 focus:outline-none font-mono py-1 min-w-0"
                   />
 
@@ -545,7 +524,7 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
                     ) : (
                       <Upload className="w-3.5 h-3.5 text-neutral-200" />
                     )}
-                    <span className="text-[11px]">{isUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
+                    <span className="text-[11px]">{isUploading ? 'Uploading...' : 'Upload'}</span>
                   </button>
                 </div>
 

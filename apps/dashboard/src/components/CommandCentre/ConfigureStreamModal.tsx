@@ -253,7 +253,7 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 type="text"
                 value={source}
                 onChange={(e) => setSource(e.target.value)}
-                placeholder="Enter Stream URL, Video Path, or Webcam 0"
+                placeholder="Enter stream URL (e.g. rtsp://192.168.1.100:554/live) or upload video"
                 required
                 className="w-full bg-slate-950 border border-cyan-500/50 rounded pl-3 pr-24 py-2 text-xs text-cyan-300 font-mono tracking-wide focus:border-cyan-400 focus:outline-none focus:ring-1 focus:ring-cyan-400"
               />
@@ -279,7 +279,7 @@ export const ConfigureStreamModal: React.FC<ConfigureStreamModalProps> = ({
                 ) : (
                   <Upload className="w-3 h-3 text-cyan-300" />
                 )}
-                <span>{isUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
+                <span>{isUploading ? 'Uploading...' : 'Upload'}</span>
               </button>
             </div>
             {/* Upload Progress Bar */}

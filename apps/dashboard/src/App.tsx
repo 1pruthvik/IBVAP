@@ -69,23 +69,23 @@ export interface CameraItem {
 export const DEFAULT_CAMERAS: CameraItem[] = [
   {
     id: 'CAM-01',
-    name: 'WhatsApp Video 2026-09-17 at 21.26.31',
-    url: 'data/videos/WhatsApp_Video_2026-09-17_at_21.26.31.mp4',
+    name: 'Camera 01',
+    url: '',
   },
   {
     id: 'CAM-02',
-    name: 'WhatsApp Video 2026-09-17 at 21.26.30 (1)',
-    url: 'data/videos/WhatsApp_Video_2026-09-17_at_21.26.30__1_.mp4',
+    name: 'Camera 02',
+    url: '',
   },
   {
     id: 'CAM-03',
-    name: 'Sector 3 - Patrol Sentry',
-    url: 'data/videos/cam03_patrol.mp4',
+    name: 'Camera 03',
+    url: '',
   },
   {
     id: 'CAM-04',
-    name: 'Sector 4 - Thermal Turret',
-    url: 'data/videos/cam04_thermal.mp4',
+    name: 'Camera 04',
+    url: '',
   },
 ];
 
@@ -134,10 +134,10 @@ export const App: React.FC = () => {
     return DEFAULT_CAMERAS[0]?.id || 'CAM-01';
   });
   const [cameraName, setCameraName] = useState<string>(() => {
-    return DEFAULT_CAMERAS[0]?.name || 'Sector 1 - Perimeter 4K';
+    return DEFAULT_CAMERAS[0]?.name || 'Camera 01';
   });
   const [rtspUrl, setRtspUrl] = useState<string>(() => {
-    return localStorage.getItem('ibvap_video_link') || DEFAULT_CAMERAS[0]?.url || 'data/videos/6187935-uhd_3840_2160_30fps.mp4';
+    return localStorage.getItem('ibvap_video_link') || '';
   });
 
   // Camera Dropdown & Add/Edit Modal states
@@ -190,15 +190,11 @@ export const App: React.FC = () => {
             prev.forEach((c) => map.set(c.id, c));
             backendCams.forEach((bc) => {
               const existing = map.get(bc.camera_id);
-              // Clean out broken/legacy default paths or replace with backend source
-              const isBroken = !existing || !existing.url || existing.url === 'data/videos/test_thermal_06.mp4' || existing.url === '0';
-              if (isBroken || (bc.source && bc.source !== existing?.url && !existing?.url?.includes('WhatsApp'))) {
-                map.set(bc.camera_id, {
-                  id: bc.camera_id,
-                  name: bc.name || existing?.name || `Sector ${bc.camera_id}`,
-                  url: bc.source || 'data/videos/cam03_patrol.mp4',
-                });
-              }
+              map.set(bc.camera_id, {
+                id: bc.camera_id,
+                name: bc.name || existing?.name || `Camera ${bc.camera_id}`,
+                url: bc.source || existing?.url || '',
+              });
             });
             const list = Array.from(map.values());
             localStorage.setItem('ibvap_cameras_list', JSON.stringify(list));
@@ -1536,20 +1532,18 @@ export const App: React.FC = () => {
                           }`}
                         >
                           {/* Stream Image */}
-                          <img
-                            key={`${cam.id}-${streamKey}`}
-                            src={`/api/v1/cameras/${encodeURIComponent(cam.id)}/stream?source=${encodeURIComponent(cam.url)}`}
-                            alt={cam.name}
-                            onError={() => {
-                              if (!cam.url?.trim()) {
+                          {cam.url?.trim() ? (
+                            <img
+                              key={`${cam.id}-${streamKey}`}
+                              src={`/api/v1/cameras/${encodeURIComponent(cam.id)}/stream?source=${encodeURIComponent(cam.url)}`}
+                              alt={cam.name}
+                              onError={() => {
                                 setStreamErrors((prev) => ({ ...prev, [cam.id]: true }));
-                              }
-                            }}
-                            onLoad={() => setStreamErrors((prev) => ({ ...prev, [cam.id]: false }))}
-                            className={`w-full h-full object-contain transition-opacity duration-200 ${
-                              !cam.url?.trim() && hasStreamError ? 'opacity-0' : 'opacity-100'
-                            }`}
-                          />
+                              }}
+                              onLoad={() => setStreamErrors((prev) => ({ ...prev, [cam.id]: false }))}
+                              className="w-full h-full object-contain transition-opacity duration-200 opacity-100"
+                            />
+                          ) : null}
 
                           {/* Uploading In-Progress Overlay */}
                           {isCamUploading && (
@@ -1714,22 +1708,6 @@ export const App: React.FC = () => {
               workspaceMode === 'video' ? 'hidden' : 'flex'
             }`}
           >
-            {/* Top Tactical Status Bar over 3D Map */}
-            <div className="absolute top-4 left-4 z-20 flex items-center gap-2 pointer-events-none select-none">
-              <div className="glass-pill bg-black/60 border border-white/20 px-3 py-1.5 rounded-full flex items-center gap-2 backdrop-blur-md shadow-lg">
-                <div className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse" />
-                <span className="text-[11px] font-mono font-bold tracking-wider text-white">3D TACTICAL TWIN</span>
-                <span className="text-[10px] font-mono text-neutral-400">|</span>
-                <span className="text-[10px] font-mono text-sky-400 font-semibold">{cameraId}</span>
-                {detectedTargets.length > 0 && (
-                  <>
-                    <span className="text-[10px] font-mono text-neutral-400">|</span>
-                    <span className="text-[10px] font-mono text-neutral-300">{detectedTargets.length} ACTIVE TRACKS</span>
-                  </>
-                )}
-              </div>
-            </div>
-
             {/* 3D Tactical Map Component */}
             <TacticalMap3D
               targets={detectedTargets}
@@ -2111,7 +2089,7 @@ export const App: React.FC = () => {
                 type="text"
                 value={rtspUrl}
                 onChange={(e) => setRtspUrl(e.target.value)}
-                placeholder="Enter stream URL or video path"
+                placeholder="Enter stream URL (e.g. rtsp://192.168.1.100:554/live) or upload video"
                 className="w-full h-8 bg-transparent px-3 text-xs text-white placeholder-neutral-500 focus:outline-none font-mono py-0 leading-none"
               />
             </div>
@@ -2141,7 +2119,7 @@ export const App: React.FC = () => {
                 <Upload className="w-3.5 h-3.5 shrink-0" />
               )}
               <span className="hidden sm:inline text-[11px] leading-none">
-                {isUploading ? (uploadPercent > 0 ? `Uploading ${uploadPercent}%` : 'Uploading...') : 'Upload'}
+                {isUploading ? 'Uploading...' : 'Upload'}
               </span>
             </button>
 
@@ -2246,7 +2224,7 @@ export const App: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="Enter stream URL or video path"
+                    placeholder="Enter stream URL (e.g. rtsp://192.168.1.100:554/live) or upload video"
                     value={newCamUrl}
                     onChange={(e) => {
                       setNewCamUrl(e.target.value);
@@ -2276,7 +2254,7 @@ export const App: React.FC = () => {
                     ) : (
                       <Upload className="w-3 h-3 text-neutral-200" />
                     )}
-                    <span>{isModalUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
+                    <span>{isModalUploading ? 'Uploading...' : 'Upload'}</span>
                   </button>
                 </div>
                 {/* Modal Upload Progress Bar */}
@@ -2395,7 +2373,7 @@ export const App: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="Enter stream URL or video path"
+                    placeholder="Enter stream URL (e.g. rtsp://192.168.1.100:554/live) or upload video"
                     value={editCamUrl}
                     onChange={(e) => {
                       setEditCamUrl(e.target.value);
@@ -2425,7 +2403,7 @@ export const App: React.FC = () => {
                     ) : (
                       <Upload className="w-3 h-3 text-neutral-200" />
                     )}
-                    <span>{isModalUploading ? (uploadPercent > 0 ? `${uploadPercent}%` : 'Uploading...') : 'Upload'}</span>
+                    <span>{isModalUploading ? 'Uploading...' : 'Upload'}</span>
                   </button>
                 </div>
                 {/* Modal Upload Progress Bar */}

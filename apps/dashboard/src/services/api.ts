@@ -145,15 +145,15 @@ export const uploadVideoFile = async (
   onProgress?: (percent: number) => void
 ): Promise<{ success: boolean; source?: string; filename?: string; message?: string; error?: string }> => {
   const tryUpload = (endpoint: string): Promise<{ success: boolean; source?: string; filename?: string; message?: string; error?: string }> => {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', endpoint);
-      xhr.timeout = 180000; // 3 minutes for high-res surveillance files
+      xhr.timeout = 300000; // 5 minutes
 
       if (xhr.upload && onProgress) {
         xhr.upload.onprogress = (evt) => {
-          if (evt.lengthComputable) {
-            const pct = Math.round((evt.loaded / evt.total) * 100);
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
             onProgress(pct);
           }
         };
@@ -174,12 +174,12 @@ export const uploadVideoFile = async (
             const err = JSON.parse(xhr.responseText);
             detail = err.detail || err.message || detail;
           } catch {}
-          reject(new Error(detail));
+          resolve({ success: false, error: detail });
         }
       };
 
-      xhr.onerror = () => reject(new Error('Network error during video upload'));
-      xhr.ontimeout = () => reject(new Error('Upload timed out. Please try again.'));
+      xhr.onerror = () => resolve({ success: false, error: 'Network connection error during video upload.' });
+      xhr.ontimeout = () => resolve({ success: false, error: 'Upload timed out. Please try again.' });
 
       const formData = new FormData();
       formData.append('file', file);
@@ -190,15 +190,9 @@ export const uploadVideoFile = async (
   const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
   const directUrl = `http://${host}:8000/api/v1/cameras/upload`;
 
-  try {
-    return await tryUpload(`${API_BASE_URL}/cameras/upload`);
-  } catch (firstErr: any) {
-    try {
-      return await tryUpload(directUrl);
-    } catch {
-      return { success: false, error: firstErr?.message || 'Failed to upload video file' };
-    }
-  }
+  const firstRes = await tryUpload(`${API_BASE_URL}/cameras/upload`);
+  if (firstRes.success) return firstRes;
+  return await tryUpload(directUrl);
 };
 
 export const pauseCameraStream = async (cameraId: string, source?: string) => {

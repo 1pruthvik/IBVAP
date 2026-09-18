@@ -78,37 +78,32 @@ async def upload_video(file: UploadFile = File(...)):
                 _streamer_pool.pop(k, None)
                 
     dest_path = os.path.join(dest_dir, clean_name)
-        
-    # 2. Write file safely off-thread with non-blocking shutil.copyfileobj & Windows lock fallback
-    def _save_uploaded_file(primary_path: str) -> str:
-        for attempt in range(5):
-            target = primary_path if attempt == 0 else os.path.join(dest_dir, f"{base_name}_{int(time.time())}_{attempt}{ext}")
-            try:
-                file.file.seek(0)
-                with open(target, "wb") as buffer:
-                    shutil.copyfileobj(file.file, buffer)
-                return target
-            except (PermissionError, OSError):
-                time.sleep(0.05)
-            except Exception as e:
-                logger.warning(f"Upload write attempt {attempt} failed: {e}")
-                time.sleep(0.05)
+    
+    # 2. Check if primary file path is locked by Windows; if so, fallback to versioned name
+    target = dest_path
+    if os.path.exists(target):
+        try:
+            with open(target, "ab"):
+                pass
+        except (PermissionError, OSError):
+            target = os.path.join(dest_dir, f"{base_name}_{int(time.time())}{ext}")
 
-        # Fallback with unique PID + timestamp
-        fallback_target = os.path.join(dest_dir, f"{base_name}_{int(time.time())}_{os.getpid()}{ext}")
-        file.file.seek(0)
-        with open(fallback_target, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-        return fallback_target
+    # 3. Stream upload chunks asynchronously (1MB chunks) so event loop and client upload never stall
+    CHUNK_SIZE = 1024 * 1024
+    with open(target, "wb") as buffer:
+        while True:
+            chunk = await file.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            buffer.write(chunk)
 
-    final_path = await asyncio.to_thread(_save_uploaded_file, dest_path)
-    final_name = os.path.basename(final_path)
+    final_name = os.path.basename(target)
 
     # Mirror to relative data/videos if cwd differs from repo_root
     cwd_dest = os.path.join("data", "videos", final_name)
-    if os.path.abspath(cwd_dest) != os.path.abspath(final_path):
+    if os.path.abspath(cwd_dest) != os.path.abspath(target):
         try:
-            shutil.copy2(final_path, cwd_dest)
+            shutil.copy2(target, cwd_dest)
         except Exception:
             pass
         
