@@ -403,6 +403,7 @@ class LowLatencyStreamer:
         self.new_frame_event = threading.Event()
         
         self.latest_jpeg = None
+        self.latest_jpeg_id: int = 0
         self.active_targets: List[dict] = []
         self.active_tracks: list = []
         self.lock = threading.Lock()
@@ -832,9 +833,9 @@ class LowLatencyStreamer:
 
                 self.frame_index += 1
                 h, w = frame.shape[:2]
-                if w > 1280:
-                    scale = 1280.0 / w
-                    frame = cv2.resize(frame, (1280, int(h * scale)), interpolation=cv2.INTER_AREA)
+                if w > 960:
+                    scale = 960.0 / w
+                    frame = cv2.resize(frame, (960, int(h * scale)), interpolation=cv2.INTER_AREA)
 
                 # Evaluate frame clarity and select best frame in 3-frame window (30 FPS -> 10 FPS AI inference)
                 clarity = self._calculate_frame_clarity(frame)
@@ -894,6 +895,7 @@ class LowLatencyStreamer:
                     self.active_targets = list(targets) if targets else []
                     if jpeg_bytes:
                         self.latest_jpeg = jpeg_bytes
+                        self.latest_jpeg_id += 1
 
                 # Real-time synchronization of targets for 3D Tactical Map & Side Panel (~3 Hz)
                 if self.frame_index % 10 == 0:
@@ -982,6 +984,10 @@ class LowLatencyStreamer:
     def get_latest_jpeg(self) -> Optional[bytes]:
         with self.lock:
             return self.latest_jpeg
+
+    def get_latest_jpeg_and_id(self) -> Tuple[Optional[bytes], int]:
+        with self.lock:
+            return self.latest_jpeg, self.latest_jpeg_id
 
     def get_active_targets(self) -> List[dict]:
         with self.lock:
@@ -1236,7 +1242,7 @@ async def stream_camera(
             if streamer and streamer.is_paused:
                 streamer.resume()
 
-        last_sent_bytes = None
+        last_sent_id = -1
         last_yield_time = 0.0
         standby_bytes = _generate_standby_frame(camera_id)
         try:
@@ -1244,13 +1250,18 @@ async def stream_camera(
                 if await request.is_disconnected():
                     break
 
-                frame_bytes = streamer.get_latest_jpeg() if streamer else None
+                if streamer:
+                    frame_bytes, current_id = streamer.get_latest_jpeg_and_id()
+                else:
+                    frame_bytes, current_id = None, 0
+
                 if frame_bytes is None:
                     frame_bytes = standby_bytes
+                    current_id = -1
 
                 now = time.time()
-                if frame_bytes != last_sent_bytes or (now - last_yield_time >= 0.5):
-                    last_sent_bytes = frame_bytes
+                if (current_id != last_sent_id and frame_bytes is not None) or (now - last_yield_time >= 0.5):
+                    last_sent_id = current_id
                     last_yield_time = now
                     yield (
                         b"--frame\r\n"
@@ -1258,7 +1269,7 @@ async def stream_camera(
                         b"Content-Length: " + str(len(frame_bytes)).encode("ascii") + b"\r\n\r\n"
                         + frame_bytes + b"\r\n"
                     )
-                await asyncio.sleep(0.033)
+                await asyncio.sleep(0.016)
         except (asyncio.CancelledError, GeneratorExit):
             pass
         except Exception:

@@ -36,6 +36,9 @@ TARGET_CLASSES = {
 }
 
 
+TARGET_INDICES = [i for i, c in enumerate(COCO_CLASSES) if c in TARGET_CLASSES]
+
+
 class ObjectDetector:
     """Detection engine for real-time inference on people and vehicles with zero false positives."""
 
@@ -44,7 +47,7 @@ class ObjectDetector:
     def __init__(
         self,
         model_path: str = "models/yolo11n.pt",
-        conf_threshold: float = 0.25,
+        conf_threshold: float = 0.20,
         device: Optional[Union[str, int]] = None,
     ):
         self.model_path = model_path
@@ -109,7 +112,7 @@ class ObjectDetector:
             return
         self._load_attempted = True
 
-        # 1. Try Ultralytics YOLO with PyTorch weights (YOLO11 / YOLOv8 - preserves true aspect ratio & 80ms speed)
+        # 1. Try Ultralytics YOLO with PyTorch weights (YOLO11 / YOLOv8)
         pt_candidates = [
             self.model_path if str(self.model_path).endswith(".pt") else "",
             "yolo11n.pt",
@@ -128,10 +131,11 @@ class ObjectDetector:
             except Exception as e:
                 logger.info("Ultralytics PyTorch YOLO loading encountered: %s; falling back to ONNX...", e)
 
-        # 2. Try OpenCV DNN ONNX Model
+        # 2. Try OpenCV DNN ONNX Model with multi-threaded CPU acceleration
         onnx_path = self._ensure_onnx_model()
         if onnx_path:
             try:
+                cv2.setNumThreads(max(2, os.cpu_count() or 4))
                 self.net = cv2.dnn.readNetFromONNX(onnx_path)
                 self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
                 self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
@@ -177,7 +181,7 @@ class ObjectDetector:
         return canvas, scale, dx, dy
 
     def _detect_onnx(self, frame: np.ndarray) -> List[DetectionResult]:
-        """Perform accurate deep learning inference via OpenCV DNN ONNX with aspect-ratio letterboxing."""
+        """Perform ultra-fast vectorized deep learning inference via OpenCV DNN ONNX."""
         if self.net is None:
             return []
 
@@ -193,87 +197,52 @@ class ObjectDetector:
             return []
 
         out = np.transpose(out[0], (1, 0))  # Transpose to (8400, 84)
+        boxes = out[:, :4]
+        class_scores = out[:, 4:]
 
-        boxes_list: List[List[int]] = []
-        confs_list: List[float] = []
-        classes_list: List[str] = []
+        # Fast vectorized filtering for target surveillance classes (person, vehicle, bicycle, etc.)
+        target_scores = class_scores[:, TARGET_INDICES]
+        best_target_rel_indices = np.argmax(target_scores, axis=1)
+        best_target_indices = np.array(TARGET_INDICES)[best_target_rel_indices]
+        max_scores = np.max(target_scores, axis=1)
 
-        vehicle_indices = [1, 2, 3, 5, 7]  # bicycle, car, motorcycle, bus, truck
+        conf_thresh = max(0.18, float(self.conf_threshold))
+        mask = max_scores >= conf_thresh
+        if not np.any(mask):
+            return []
 
-        for row in out:
-            classes_scores = row[4:]
-            max_idx = int(np.argmax(classes_scores))
-            max_score = float(classes_scores[max_idx])
+        sel_boxes = boxes[mask]
+        sel_scores = max_scores[mask]
+        sel_class_indices = best_target_indices[mask]
 
-            if max_idx < len(COCO_CLASSES):
-                cls_name = COCO_CLASSES[max_idx]
+        cx = (sel_boxes[:, 0] - dx) / scale
+        cy = (sel_boxes[:, 1] - dy) / scale
+        bw = sel_boxes[:, 2] / scale
+        bh = sel_boxes[:, 3] / scale
 
-                # Extract best vehicle candidate score
-                best_veh_idx = max(vehicle_indices, key=lambda vi: classes_scores[vi])
-                best_veh_score = float(classes_scores[best_veh_idx])
-                best_veh_name = COCO_CLASSES[best_veh_idx]
+        x1 = np.clip(cx - bw / 2.0, 0, w - 1).astype(np.int32)
+        y1 = np.clip(cy - bh / 2.0, 0, h - 1).astype(np.int32)
+        bw_i = np.clip(bw, 1, w - x1).astype(np.int32)
+        bh_i = np.clip(bh, 1, h - y1).astype(np.int32)
 
-                if cls_name in self.TARGET_CLASSES or best_veh_score >= 0.15:
-                    # Capture candidates down to 0.18 for 2-stage ByteTrack tracking
-                    effective_score = max(max_score, best_veh_score)
-                    min_conf = 0.18
-                    if effective_score >= min_conf:
-                        cx, cy, bw, bh = row[0], row[1], row[2], row[3]
-                        # Map from letterboxed canvas coordinates back to original frame coordinates
-                        orig_cx = (cx - dx) / scale
-                        orig_cy = (cy - dy) / scale
-                        orig_w = bw / scale
-                        orig_h = bh / scale
+        boxes_list = np.stack([x1, y1, bw_i, bh_i], axis=1).tolist()
+        scores_list = sel_scores.tolist()
 
-                        x1 = int(orig_cx - orig_w / 2.0)
-                        y1 = int(orig_cy - orig_h / 2.0)
-                        bw_scaled = int(orig_w)
-                        bh_scaled = int(orig_h)
-
-                        # Filter out out-of-bounds coordinates
-                        x1 = max(0, min(w - 1, x1))
-                        y1 = max(0, min(h - 1, y1))
-                        bw_scaled = max(1, min(w - x1, bw_scaled))
-                        bh_scaled = max(1, min(h - y1, bh_scaled))
-
-                        aspect_ratio = float(bw_scaled) / float(bh_scaled) if bh_scaled > 0 else 1.0
-                        area = bw_scaled * bh_scaled
-
-                        # Sanity check 1: Eliminate false vehicle boxes floating in upper sky
-                        if y1 < int(h * 0.12) and (y1 + bh_scaled) < int(h * 0.32) and cls_name in {"car", "truck", "bus", "vehicle"}:
-                            continue
-
-                        # Sanity check 2: Minimum sensible dimensions
-                        if bw_scaled < 14 or bh_scaled < 14 or area < 250:
-                            continue
-
-                        # Smart neural score disambiguation:
-                        # Real humans (standing, seated behind counters, crouching) have best_veh_score == 0.000.
-                        # Only reclassify to a vehicle if YOLO itself produced a competing vehicle neural score
-                        # (best_veh_score >= 0.20 AND best_veh_score >= max_score * 0.65).
-                        if cls_name == "person" and best_veh_score >= 0.20 and best_veh_score >= max_score * 0.65:
-                            cls_name = best_veh_name
-                            max_score = max(max_score * 0.9, best_veh_score)
-                        elif cls_name in {"car", "truck", "bus", "motorcycle", "bicycle"} and best_veh_score < 0.20:
-                            continue
-
-                        boxes_list.append([x1, y1, bw_scaled, bh_scaled])
-                        confs_list.append(max_score)
-                        classes_list.append(cls_name)
-
+        indices = cv2.dnn.NMSBoxes(boxes_list, scores_list, score_threshold=conf_thresh, nms_threshold=0.45)
         detections: List[DetectionResult] = []
-        if boxes_list:
-            indices = cv2.dnn.NMSBoxes(boxes_list, confs_list, score_threshold=0.18, nms_threshold=0.45)
-            if len(indices) > 0:
-                for idx in indices.flatten():
-                    bx, by, bw, bh = boxes_list[idx]
-                    detections.append(
-                        DetectionResult(
-                            class_name=classes_list[idx],
-                            confidence=round(confs_list[idx], 4),
-                            bbox=(bx, by, bx + bw, by + bh),
-                        )
+        if len(indices) > 0:
+            for idx in indices.flatten():
+                bx, by, bw_val, bh_val = boxes_list[idx]
+                if bw_val < 8 or bh_val < 8:
+                    continue
+                cls_name = COCO_CLASSES[sel_class_indices[idx]]
+                detections.append(
+                    DetectionResult(
+                        class_name=cls_name,
+                        confidence=round(scores_list[idx], 4),
+                        bbox=(bx, by, bx + bw_val, by + bh_val),
                     )
+                )
 
         return detections
 
