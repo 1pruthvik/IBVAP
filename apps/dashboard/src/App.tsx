@@ -1056,9 +1056,17 @@ export const App: React.FC = () => {
 
       {/* 1. Top Navbar: Completely Transparent (No Background, No Shadow) */}
       <header className="relative h-12 px-4 bg-transparent flex items-center justify-between z-40 shrink-0 select-none">
-        {/* Brand Left: Minimal Camera Lens Logo (No Background Box, Monochrome) */}
-        <div className="flex items-center space-x-2.5 shrink-0 z-10">
-          <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 text-white/90 hover:text-white transition-colors" xmlns="http://www.w3.org/2000/svg">
+        {/* Brand Left: Minimal Camera Lens Logo with Hover Animation & Return to Intro */}
+        <button
+          type="button"
+          onClick={() => {
+            localStorage.removeItem('ibvap_intro_dismissed');
+            setShowIntro(true);
+          }}
+          className="ibvap-brand-btn shrink-0 z-10"
+          title="Return to Monitor Screen"
+        >
+          <svg viewBox="0 0 24 24" fill="none" className="ibvap-icon" xmlns="http://www.w3.org/2000/svg">
             {/* Outer CCTV Housing Rim */}
             <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.9" />
             {/* Stepped Bezel Ring */}
@@ -1078,8 +1086,8 @@ export const App: React.FC = () => {
             {/* Center Core Sensor */}
             <circle cx="12" cy="12" r="1.5" fill="currentColor" />
           </svg>
-          <span className="font-bold tracking-wider text-white text-base font-mono">IBVAP</span>
-        </div>
+          <span className="ibvap-text">IBVAP</span>
+        </button>
 
         {/* Center: Viewport Mode Switcher (Dead-Centered at exact 50% navbar width) */}
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-auto">

@@ -245,9 +245,20 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
         }`}
       />
 
-      {/* Brand Header: Minimal Camera Structure Logo */}
-      <div className="absolute top-4 sm:top-5 flex items-center space-x-2.5 pointer-events-none tracking-widest text-xs font-mono z-50">
-        <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 text-white/90" xmlns="http://www.w3.org/2000/svg">
+      {/* Brand Header: Minimal Camera Structure Logo with Interactive Hover Animation */}
+      <button
+        type="button"
+        onClick={() => {
+          setStage('INITIAL');
+          setIsCollapsed(false);
+          setIsStaticLocked(false);
+          setIsOverlayFadingOut(false);
+          setErrorMessage('');
+        }}
+        className="ibvap-brand-btn absolute top-4 sm:top-5 z-50 pointer-events-auto"
+        title="IBVAP - Return to Monitor"
+      >
+        <svg viewBox="0 0 24 24" fill="none" className="ibvap-icon" xmlns="http://www.w3.org/2000/svg">
           {/* Outer CCTV Housing Rim */}
           <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.2" strokeOpacity="0.9" />
           {/* Stepped Bezel Ring */}
@@ -267,8 +278,8 @@ export const CameraLensIntro: React.FC<CameraLensIntroProps> = ({
           {/* Center Core Sensor */}
           <circle cx="12" cy="12" r="1.5" fill="currentColor" />
         </svg>
-        <span className="font-bold text-white text-sm tracking-widest font-mono">IBVAP</span>
-      </div>
+        <span className="ibvap-text">IBVAP</span>
+      </button>
 
       {/* 2D Multiplane Parallax CCTV Camera Lens Assembly */}
       <div
